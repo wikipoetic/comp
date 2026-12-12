@@ -391,6 +391,21 @@ GraphicsWindow::CreateGraphicsWindow(const VideoModeParams& p,
 		y = GetSystemMetrics(SM_CYSCREEN) / 2 - iHeight / 2;
 	}
 
+	// comp: a window the player resized already has this size; keep it
+	// where it is instead of jumping back to the centre (live resize)
+	bool bKeepPlace = false;
+	if (p.windowed && IsWindowVisible(g_hWndMain)) {
+		RECT client, outer;
+		GetClientRect(g_hWndMain, &client);
+		GetWindowRect(g_hWndMain, &outer);
+		if (client.right - client.left == p.width &&
+			client.bottom - client.top == p.height) {
+			x = outer.left;
+			y = outer.top;
+			bKeepPlace = true;
+		}
+	}
+
 	/* Move and resize the window. SWP_FRAMECHANGED causes the above
 	 * SetWindowLong to take effect. */
 	if (!SetWindowPos(g_hWndMain,
@@ -403,7 +418,8 @@ GraphicsWindow::CreateGraphicsWindow(const VideoModeParams& p,
 		Locator::getLogger()->warn(
 		  "{}", werr_ssprintf(GetLastError(), "SetWindowPos"));
 
-	SetForegroundWindow(g_hWndMain);
+	if (!bKeepPlace)
+		SetForegroundWindow(g_hWndMain);
 
 	/* Pump messages quickly, to make sure the window is completely set up.
 	 * If we don't do this, then starting up in a D3D fullscreen window may

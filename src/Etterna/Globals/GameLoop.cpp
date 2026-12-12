@@ -17,6 +17,7 @@
 #include "Etterna/Singletons/ScreenManager.h"
 #include "Etterna/Singletons/MessageManager.h"
 #include "Etterna/Models/Misc/ScreenDimensions.h"
+#include "Etterna/Globals/StepMania.h"
 #include <algorithm>
 
 #include <chrono>
@@ -157,6 +158,17 @@ static void CheckWindowResize(float fDeltaTime) {
     PREFSMAN->m_iDisplayWidth.Set(w);
     PREFSMAN->m_iDisplayHeight.Set(h);
     ScreenDimensions::ReloadScreenDimensions();
+
+    // give the renderer a back buffer of the new size (sharp text instead
+    // of a stretched old frame); the window stays where the player put it
+    VideoModeParams mode;
+    StepMania::GetPreferredVideoModeParams(mode);
+    bool bNeedReload = false;
+    const auto err = DISPLAY->SetVideoMode(std::move(mode), bNeedReload);
+    if (!err.empty())
+        Locator::getLogger()->warn("Resize: could not set video mode: {}", err);
+    if (bNeedReload)
+        TEXTUREMAN->ReloadAll();
     Locator::getLogger()->info("Window resized to {}x{} (aspect {:.3f})", w, h, aspect);
 
     Message msg("ScreenResized");
