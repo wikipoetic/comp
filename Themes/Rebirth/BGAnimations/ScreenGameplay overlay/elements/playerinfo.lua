@@ -80,7 +80,12 @@ return Def.ActorFrame {
             self:maxwidth(diffwidth)
         end,
         SetCommand = function(self)
-            self:settext(getDifficulty(GAMESTATE:GetCurrentSteps():GetDifficulty()))
+            -- comp: imported maps show their own difficulty name
+            if COMP and COMP.difficultyLabel then
+                self:settext(COMP.difficultyLabel(GAMESTATE:GetCurrentSteps(), false))
+            else
+                self:settext(getDifficulty(GAMESTATE:GetCurrentSteps():GetDifficulty()))
+            end
             self:diffuse(
                 colorByDifficulty(
                     GetCustomDifficulty(

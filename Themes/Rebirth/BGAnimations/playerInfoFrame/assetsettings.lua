@@ -381,6 +381,10 @@ local function assetList()
         InitCommand = function(self)
             settingsframe = self
         end,
+        -- comp: a picture added with "+ Add from file": list it and select it
+        CompAvatarAddedMessageCommand = function(self)
+            co = coroutine.create(updateImages)
+        end,
         BeginCommand = function(self)
             self:playcommand("UpdateItemList")
 
@@ -841,7 +845,7 @@ local function assetList()
                     local path = assetFolders.avatar .. name
                     setAssetsByType("avatar", GUID, path)
                     MESSAGEMAN:Broadcast("AvatarChanged")
-                    co = coroutine.create(updateImages)
+                    MESSAGEMAN:Broadcast("CompAvatarAdded")
                 end,
             },
         }

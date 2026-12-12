@@ -115,7 +115,7 @@ t[#t + 1] = LoadFont("Common Normal") .. {
     InitCommand = function(self)
         self:halign(0):valign(0):xy(boxX, headerH + pad):zoom(smallZoom):wrapwidthpixels(boxW / smallZoom)
         self:diffuse(color("#9a9aa2"))
-        self:settext("Only mania maps are imported, with their audio and background. They go into comp's Songs folder as packs called osu!lazer, osu! and Quaver. The other games' files are only read. Running it again adds just the new maps.")
+        self:settext("Only mania maps are imported, with their audio and background. They go into comp's Songs folder as packs called osu!lazer, osu! and Quaver, each difficulty under its own name. Rate copies (1.1x, 1.2x...) are left out, since you can pick any rate in game. The other games' files are only read. Running it again adds just the new maps.")
     end,
 }
 
@@ -206,7 +206,13 @@ t[#t + 1] = Def.ActorFrame {
             else
                 lines[#lines + 1] = "Done."
             end
-            lines[#lines + 1] = string.format("%d new sets (%d charts), %d already imported", s.imported, s.charts, s.skipped)
+            lines[#lines + 1] = string.format("%d new sets (%d charts), %d already imported", s.imported - (s.replaced or 0), s.charts, s.skipped)
+            if (s.rateCopies or 0) > 0 then
+                lines[#lines + 1] = string.format("%d rate copies (1.1x, 1.2x...) left out: pick the rate in game instead", s.rateCopies)
+            end
+            if (s.replaced or 0) > 0 then
+                lines[#lines + 1] = string.format("%d sets from the earlier import were redone with proper names and timing. Restart comp to see them.", s.replaced)
+            end
             if s.errors > 0 then
                 lines[#lines + 1] = string.format("%d problems; last: %s", s.errors, s.lastError)
             end

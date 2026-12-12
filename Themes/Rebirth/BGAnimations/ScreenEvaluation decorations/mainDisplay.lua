@@ -1441,6 +1441,8 @@ t[#t+1] = Def.ActorFrame {
                     local msd = params.steps:GetMSD(params.score:GetMusicRate(), 1)
                     local msdstr = string.format("%5.2f", msd)
                     local diff = getShortDifficulty(getDifficulty(params.steps:GetDifficulty()))
+                    -- comp: imported maps show their own difficulty name
+                    if COMP and COMP.difficultyLabel then diff = COMP.difficultyLabel(params.steps, true) end
                     local diffcolor = colorByDifficulty(GetCustomDifficulty(params.steps:GetStepsType(), params.steps:GetDifficulty()))
                     local ssr = params.score:GetSkillsetSSR("Overall")
                     local ssrstr = string.format("%5.2f", ssr)

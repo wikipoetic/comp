@@ -337,13 +337,29 @@ t[#t+1] = Def.ActorFrame {
         end,
         SetCommand = function(self, params)
             if params.song then
-                self:settext(params.song:GetDisplaySubTitle())
+                -- comp: imported maps show which difficulty is selected
+                local sub = params.song:GetDisplaySubTitle()
+                -- the chart selected right now (the wheel's params can lag behind)
+                local cur = GAMESTATE:GetCurrentSteps()
+                local steps = (cur and GAMESTATE:GetCurrentSong() == params.song) and cur or params.steps
+                local chart = COMP and COMP.importedChartName and COMP.importedChartName(steps)
+                if chart and sub ~= "" then
+                    self:settextf("%s  ·  %s", sub, chart)
+                elseif chart then
+                    self:settext(chart)
+                else
+                    self:settext(sub)
+                end
             else
                 self:settext("")
             end
         end,
         DisplayLanguageChangedMessageCommand = function(self)
             self:playcommand("Set", {song = GAMESTATE:GetCurrentSong()})
+        end,
+        -- comp: follow difficulty changes (imported maps show the chart name)
+        CurrentStepsChangedMessageCommand = function(self)
+            self:playcommand("Set", {song = GAMESTATE:GetCurrentSong(), steps = GAMESTATE:GetCurrentSteps()})
         end
     },
     UIElements.TextButton(1, 1, "Common Normal") .. {

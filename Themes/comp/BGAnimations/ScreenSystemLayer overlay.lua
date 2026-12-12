@@ -44,6 +44,9 @@ t[#t + 1] = Def.ActorFrame {
                 if st and st.finished and not name:find("Gameplay") then
                     COMP.importPending = false
                     if st.imported > 0 then
+                        -- re-imported folders keep their names: make the
+                        -- song cache forget them so they're read again
+                        if CompForgetImportCache then CompForgetImportCache() end
                         SONGMAN:DifferentialReload()
                         SCREENMAN:SystemMessage(string.format("Imported %d sets (%d charts)", st.imported, st.charts))
                     end

@@ -11,6 +11,9 @@ crate-type = ["cdylib"]
 
 [dependencies]
 dan-calc = { path = "../mania-tracker/algorithms/dan-calc/crates/dan-calc", default-features = false, features = ["native"] }
+# for MSD with Etterna's own MinaCalc version (chart-pipeline comes via dan-calc)
+dan-core = { path = "../mania-tracker/algorithms/prism/crates/dan-core" }
+leoblack-parser = { path = "../mania-tracker/algorithms/dan-calc/crates/leoblack-parser" }
 
 # keeps this crate out of dan-calc's own workspace
 [workspace]

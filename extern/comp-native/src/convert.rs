@@ -17,6 +17,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use crate::chart::{self, Chart};
 use crate::realm::Realm;
 
 pub const SOURCE_LAZER: u32 = 1;
@@ -35,6 +36,8 @@ pub struct Progress {
     pub sets_skipped: u32,
     pub charts: u32,
     pub errors: u32,
+    pub sets_replaced: u32,
+    pub rate_copies: u32,
     pub phase: String,
     pub last_error: String,
     pub found: String,
@@ -141,49 +144,6 @@ fn quaver_songs() -> Vec<PathBuf> {
 }
 
 // ---------------------------------------------------------------- .osu helpers
-
-/// key: value pairs of an .osu section, plus the raw [Events] lines
-fn osu_field<'a>(text: &'a str, section: &str, key: &str) -> Option<&'a str> {
-    let mut in_section = false;
-    for line in text.lines() {
-        let l = line.trim();
-        if l.starts_with('[') {
-            in_section = l.eq_ignore_ascii_case(&format!("[{section}]"));
-            continue;
-        }
-        if in_section {
-            if let Some((k, v)) = l.split_once(':') {
-                if k.trim().eq_ignore_ascii_case(key) {
-                    return Some(v.trim());
-                }
-            }
-        }
-    }
-    None
-}
-
-fn osu_is_mania(text: &str) -> bool {
-    osu_field(text, "General", "Mode").map(|m| m == "3").unwrap_or(false)
-}
-
-fn osu_background(text: &str) -> Option<String> {
-    let mut in_events = false;
-    for line in text.lines() {
-        let l = line.trim();
-        if l.starts_with('[') {
-            in_events = l.eq_ignore_ascii_case("[Events]");
-            continue;
-        }
-        if in_events && (l.starts_with("0,0,") || l.starts_with("Background,")) {
-            if let Some(start) = l.find('"') {
-                if let Some(end) = l[start + 1..].find('"') {
-                    return Some(l[start + 1..start + 1 + end].to_string());
-                }
-            }
-        }
-    }
-    None
-}
 
 fn read_text(path: &Path) -> Option<String> {
     let bytes = fs::read(path).ok()?;
@@ -329,21 +289,36 @@ fn safe_name(s: &str) -> String {
         out.pop();
     }
     let out = out.trim().to_string();
-    let out: String = out.chars().take(90).collect();
+    // short enough that Songs/<pack>/<song>/<file> stays under Windows' path limit
+    let out: String = out.chars().take(60).collect();
+    let out = out.trim_end_matches(['.', ' ']).to_string();
     if out.is_empty() { "Untitled".into() } else { out }
 }
 
-/// source ids already imported into a pack
-fn imported(pack_dir: &Path) -> HashSet<String> {
+// marker format: "v2" then the source id. Sets without "v2" came from the
+// first importer (raw .osu files) and are imported again.
+const MARKER_VERSION: &str = "v2";
+
+/// source ids already imported into a pack (current format), and the
+/// folders of old-format imports to replace
+fn imported(pack_dir: &Path) -> (HashSet<String>, Vec<(String, PathBuf)>) {
     let mut ids = HashSet::new();
+    let mut old = vec![];
     if let Ok(entries) = fs::read_dir(pack_dir) {
         for e in entries.flatten() {
-            if let Ok(id) = fs::read_to_string(e.path().join(MARKER)) {
-                ids.insert(id.trim().to_string());
+            if let Ok(text) = fs::read_to_string(e.path().join(MARKER)) {
+                let mut lines = text.lines();
+                match (lines.next(), lines.next()) {
+                    (Some(v), Some(id)) if v.trim() == MARKER_VERSION => {
+                        ids.insert(id.trim().to_string());
+                    }
+                    (Some(id), None) => old.push((id.trim().to_string(), e.path())),
+                    _ => {}
+                }
             }
         }
     }
-    ids
+    (ids, old)
 }
 
 /// files of a set folder with their relative names (two levels deep)
@@ -362,8 +337,47 @@ fn list_folder(dir: &Path, prefix: &str, depth: u32, out: &mut Vec<(String, Path
     Ok(())
 }
 
-fn import_set(out_root: &Path, job: &SetJob) -> Result<u32, String> {
-    // collect the files: name -> path
+/// overall MSD at 1.0x with MinaCalc 0.75.0, the calculator Etterna 0.75
+/// uses (dan-calc's own display default is 0.72.3)
+pub fn overall_msd(osu_text: &str) -> Option<f64> {
+    use dan_calc::chart_pipeline::msd::{compute_msd, MsdOptions};
+    let result = std::panic::catch_unwind(|| {
+        let map = dan_core::parse_mania_beatmap(osu_text);
+        let parsed = leoblack_parser::OsuFileParser::parse(osu_text);
+        compute_msd(
+            osu_text,
+            &MsdOptions {
+                etterna_version: Some("0.75.0"),
+                key_count: Some(map.key_count),
+                rate: Some(1.0),
+                include_ln_skill: false,
+                values_only: true,
+                ..Default::default()
+            },
+            &map,
+            Some(&parsed),
+        )
+        .and_then(|m| m.values.into_iter().find(|(k, _)| k.eq_ignore_ascii_case("overall")).map(|(_, v)| v))
+    });
+    result.ok().flatten()
+}
+
+/// claims a new folder (another thread may want the same name)
+fn claim_dir(pack: &Path, base: &str) -> Result<PathBuf, String> {
+    fs::create_dir_all(pack).map_err(|e| format!("{}: {e}", pack.display()))?;
+    for n in 1..1000 {
+        let dir = if n == 1 { pack.join(base) } else { pack.join(format!("{base} ({n})")) };
+        match fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("{}: {e}", dir.display())),
+        }
+    }
+    Err(format!("no free folder name for {base}"))
+}
+
+/// imports one set; returns (charts written, rate copies dropped)
+fn import_set(out_root: &Path, job: &SetJob) -> Result<(u32, u32), String> {
     let listing: Vec<(String, PathBuf)> = match &job.files {
         SetFiles::Folder(dir) => {
             let mut out = vec![];
@@ -377,81 +391,102 @@ fn import_set(out_root: &Path, job: &SetJob) -> Result<u32, String> {
         listing.iter().find(|(n, _)| n.replace('\\', "/").to_lowercase() == want).map(|(_, p)| p)
     };
 
-    // the charts to write (file name, .osu text), mania only
-    let mut charts: Vec<(String, String)> = vec![];
+    // mania charts only (Quaver charts go through .osu text)
+    let mut charts: Vec<Chart> = vec![];
     for (name, path) in &listing {
-        let lower = name.to_lowercase();
         if matches!(job.files, SetFiles::Folder(_)) && name.contains('/') {
             continue;
         }
-        if lower.ends_with(".osu") {
-            if let Some(text) = read_text(path) {
-                if osu_is_mania(&text) {
-                    charts.push((name.rsplit(['/', '\\']).next().unwrap_or(name).to_string(), text));
-                }
-            }
+        let lower = name.to_lowercase();
+        let text = if lower.ends_with(".osu") {
+            read_text(path)
         } else if lower.ends_with(".qua") {
-            if let Some(text) = read_text(path).and_then(|q| qua_to_osu(&q)) {
-                let stem = name.rsplit(['/', '\\']).next().unwrap_or(name);
-                charts.push((format!("{}.osu", &stem[..stem.len() - 4]), text));
+            read_text(path).and_then(|q| qua_to_osu(&q))
+        } else {
+            None
+        };
+        if let Some(text) = text {
+            if let Some(c) = chart::parse_osu(&text) {
+                charts.push(c);
             }
         }
     }
+    charts.retain(|c| chart::playable(c.keys));
     if charts.is_empty() {
-        return Ok(0);
+        return Ok((0, 0));
     }
+    let dropped = chart::drop_rate_copies(&mut charts) as u32;
+    for c in charts.iter_mut() {
+        c.msd = overall_msd(&c.osu_text);
+    }
+    // easiest first, per keymode; notes per second when there's no MSD
+    let nps = |c: &Chart| {
+        let span = (c.notes.last().unwrap().time - c.notes[0].time).max(1000.0);
+        c.notes.len() as f64 * 1000.0 / span
+    };
+    charts.sort_by(|a, b| {
+        a.keys.cmp(&b.keys).then(
+            a.msd.unwrap_or(nps(a)).partial_cmp(&b.msd.unwrap_or(nps(b))).unwrap_or(std::cmp::Ordering::Equal),
+        )
+    });
 
-    let first = &charts[0].1;
-    let artist = osu_field(first, "Metadata", "Artist").unwrap_or("").to_string();
-    let title = osu_field(first, "Metadata", "Title").unwrap_or("").to_string();
-    let base = safe_name(&format!("{artist} - {title}"));
+    // one song per audio file (rate copies with their own audio are gone)
+    let mut groups: Vec<(String, Vec<Chart>)> = vec![];
+    for c in charts {
+        let key = chart::group_key(&c);
+        match groups.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, g)) => g.push(c),
+            None => groups.push((key, vec![c])),
+        }
+    }
     let pack = out_root.join(job.pack);
-    let mut dir = pack.join(&base);
-    let mut n = 2;
-    while dir.exists() {
-        dir = pack.join(format!("{base} ({n})"));
-        n += 1;
-    }
-    fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-
-    // audio and backgrounds the charts use
-    let mut needed: Vec<String> = vec![];
-    for (_, text) in &charts {
-        for f in [osu_field(text, "General", "AudioFilename").map(|s| s.to_string()), osu_background(text)]
-            .into_iter()
-            .flatten()
-        {
-            if !f.is_empty() && !needed.iter().any(|n| n.eq_ignore_ascii_case(&f)) {
-                needed.push(f);
-            }
-        }
-    }
-    let result = (|| -> Result<u32, String> {
-        for f in &needed {
-            if let Some(src) = find(f) {
-                let rel = f.replace('\\', "/");
-                let dst = dir.join(&rel);
-                if let Some(parent) = dst.parent() {
-                    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let mut written = 0u32;
+    let mut made: Vec<PathBuf> = vec![];
+    let result = (|| -> Result<(), String> {
+        let is_pack = groups.len() > 1;
+        for (_, group) in &groups {
+            let first = &group[0];
+            let base = if is_pack {
+                safe_name(&format!("{} - {}", first.title, chart::strip_rate(&first.version)))
+            } else {
+                safe_name(&format!("{} - {}", first.artist, first.title))
+            };
+            let dir = claim_dir(&pack, &base)?;
+            made.push(dir.clone());
+            // copied under short, safe names: no characters that mean
+            // something in .ssc files, and short paths
+            let ext = |f: &str| {
+                Path::new(f).extension().map(|e| format!(".{}", e.to_string_lossy().to_lowercase())).unwrap_or_default()
+            };
+            let mut renamed: Vec<Chart> = group.clone();
+            for (from, to) in [(Some(first.audio.clone()), format!("audio{}", ext(&first.audio))),
+                               (first.background.clone(), first.background.as_deref().map(|b| format!("bg{}", ext(b))).unwrap_or_default())] {
+                let Some(from) = from.filter(|f| !f.is_empty()) else { continue };
+                let Some(src) = find(&from) else { continue };
+                fs::copy(src, dir.join(&to)).map_err(|e| format!("{from}: {e}"))?;
+                for c in renamed.iter_mut() {
+                    if c.audio.eq_ignore_ascii_case(&from) {
+                        c.audio = to.clone();
+                    }
+                    if c.background.as_deref().map(|b| b.eq_ignore_ascii_case(&from)).unwrap_or(false) {
+                        c.background = Some(to.clone());
+                    }
                 }
-                fs::copy(src, &dst).map_err(|e| format!("{f}: {e}"))?;
             }
+            let ssc = chart::write_ssc(&renamed, is_pack).ok_or("no chart Etterna can play")?;
+            fs::write(dir.join(format!("{base}.ssc")), ssc).map_err(|e| e.to_string())?;
+            fs::write(dir.join(MARKER), format!("{MARKER_VERSION}\n{}\n", job.source_id)).map_err(|e| e.to_string())?;
+            written += group.len() as u32;
         }
-        // short, unique names: long "Artist - Title (Mapper) [Diff]" names
-        // would collide once shortened
-        for (i, (name, text)) in charts.iter().enumerate() {
-            let version = osu_field(text, "Metadata", "Version").unwrap_or("").to_string();
-            let label: String = safe_name(if version.is_empty() { name } else { &version }).chars().take(48).collect();
-            let file = format!("{:02} {}.osu", i + 1, label.trim());
-            fs::write(dir.join(&file), text).map_err(|e| format!("{name}: {e}"))?;
-        }
-        fs::write(dir.join(MARKER), &job.source_id).map_err(|e| e.to_string())?;
-        Ok(charts.len() as u32)
+        Ok(())
     })();
-    if result.is_err() {
-        let _ = fs::remove_dir_all(&dir); // no half-written sets
+    if let Err(e) = result {
+        for d in made {
+            let _ = fs::remove_dir_all(d); // no half-written sets
+        }
+        return Err(e);
     }
-    result
+    Ok((written, dropped))
 }
 
 // ---------------------------------------------------------------- jobs per game
@@ -540,6 +575,9 @@ pub fn detect() -> String {
 }
 
 pub fn run(out_root: PathBuf, sources: u32) {
+    // \\?\ paths: no 260-character limit while writing
+    let _ = fs::create_dir_all(&out_root);
+    let out_root = fs::canonicalize(&out_root).unwrap_or(out_root);
     update(|p| {
         *p = Progress { running: true, phase: "Looking for maps".into(), found: detect(), ..Default::default() };
     });
@@ -565,35 +603,61 @@ pub fn run(out_root: PathBuf, sources: u32) {
     }
 
     let mut done_ids: HashMap<&'static str, HashSet<String>> = HashMap::new();
+    let mut old_dirs: HashMap<String, Vec<PathBuf>> = HashMap::new();
     for pack in ["osu!lazer", "osu!", "Quaver"] {
-        done_ids.insert(pack, imported(&out_root.join(pack)));
+        let (ids, old) = imported(&out_root.join(pack));
+        done_ids.insert(pack, ids);
+        for (id, dir) in old {
+            old_dirs.entry(id).or_default().push(dir);
+        }
     }
     update(|p| {
         p.sets_total = jobs.len() as u32;
         p.phase = "Importing".into();
     });
-    for job in &jobs {
-        if done_ids.get(job.pack).map(|s| s.contains(&job.source_id)).unwrap_or(false) {
-            update(|p| {
-                p.sets_skipped += 1;
-                p.sets_done += 1;
+
+    // a few sets at once: reading charts and rating them is the slow part
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 8);
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let Some(job) = jobs.get(i) else { break };
+                if done_ids.get(job.pack).map(|s| s.contains(&job.source_id)).unwrap_or(false) {
+                    update(|p| {
+                        p.sets_skipped += 1;
+                        p.sets_done += 1;
+                    });
+                    continue;
+                }
+                // a set from the first importer: replace it
+                let replacing = old_dirs.get(&job.source_id);
+                if let Some(dirs) = replacing {
+                    for d in dirs {
+                        let _ = fs::remove_dir_all(d);
+                    }
+                }
+                update(|p| p.phase = format!("Importing from {}", job.pack));
+                match import_set(&out_root, job) {
+                    Ok((0, _)) => update(|p| p.sets_done += 1), // no mania charts
+                    Ok((n, dropped)) => update(|p| {
+                        p.sets_imported += 1;
+                        p.charts += n;
+                        p.rate_copies += dropped;
+                        if replacing.is_some() {
+                            p.sets_replaced += 1;
+                        }
+                        p.sets_done += 1;
+                    }),
+                    Err(e) => {
+                        error(format!("{}: {e}", job.pack));
+                        update(|p| p.sets_done += 1);
+                    }
+                }
             });
-            continue;
         }
-        update(|p| p.phase = format!("Importing from {}", job.pack));
-        match import_set(&out_root, job) {
-            Ok(0) => update(|p| p.sets_done += 1), // no mania charts
-            Ok(n) => update(|p| {
-                p.sets_imported += 1;
-                p.charts += n;
-                p.sets_done += 1;
-            }),
-            Err(e) => {
-                error(format!("{}: {e}", job.pack));
-                update(|p| p.sets_done += 1);
-            }
-        }
-    }
+    });
     update(|p| {
         p.running = false;
         p.finished = true;

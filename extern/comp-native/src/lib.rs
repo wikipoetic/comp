@@ -7,6 +7,7 @@
 //!
 //! Everything runs locally; nothing here touches the network.
 
+mod chart;
 mod convert;
 mod realm;
 
@@ -15,7 +16,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use dan_calc::{estimate, Family, Options, PlayedOd};
 
-pub const COMP_DAN_ABI: i32 = 3;
+pub const COMP_DAN_ABI: i32 = 4;
 
 #[repr(C)]
 pub struct CompDanResult {
@@ -122,6 +123,8 @@ pub struct CompConvertStatus {
     pub phase: [u8; 96],
     pub last_error: [u8; 256],
     pub found: [u8; 96],
+    pub sets_replaced: u32,
+    pub rate_copies: u32,
 }
 
 /// Starts importing into `songs_dir` (comp's Songs folder) from the sources
@@ -186,6 +189,8 @@ pub unsafe extern "C" fn comp_convert_status(out: *mut CompConvertStatus) -> i32
     put(&mut out.phase, &p.phase);
     put(&mut out.last_error, &p.last_error);
     put(&mut out.found, &p.found);
+    out.sets_replaced = p.sets_replaced;
+    out.rate_copies = p.rate_copies;
     (p.running || p.finished) as i32
 }
 
@@ -202,4 +207,18 @@ pub unsafe extern "C" fn comp_convert_detect(buf: *mut u8, len: usize) -> i32 {
     let dst = std::slice::from_raw_parts_mut(buf, len);
     put(dst, &s);
     1
+}
+
+/// Overall MSD of .osu text at 1.0x with MinaCalc 0.75.0 (as the importer
+/// uses it), or -1. For checking imports.
+///
+/// # Safety
+/// `osu` must be a NUL-terminated UTF-8 string.
+#[no_mangle]
+pub unsafe extern "C" fn comp_osu_msd(osu: *const c_char) -> f64 {
+    if osu.is_null() {
+        return -1.0;
+    }
+    let Ok(text) = CStr::from_ptr(osu).to_str() else { return -1.0 };
+    convert::overall_msd(text).unwrap_or(-1.0)
 }

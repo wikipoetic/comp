@@ -297,3 +297,24 @@ if TITLE ~= nil and TITLE.HandleFinalGameStart ~= nil and not COMP.wrappedTitle 
         return result
     end
 end
+
+-- imported maps (packs made by Import Maps) carry their osu!/Quaver
+-- difficulty name as the chart name; show that instead of "Hard" etc.
+COMP.IMPORT_PACKS = {["osu!lazer"] = true, ["osu!"] = true, ["Quaver"] = true}
+
+function COMP.importedChartName(steps)
+    if steps == nil then return nil end
+    local song = SONGMAN:GetSongFromSteps(steps)
+    if song == nil or not COMP.IMPORT_PACKS[song:GetGroupName()] then return nil end
+    local name = steps:GetChartName()
+    if name == nil or name == "" then return nil end
+    return name
+end
+
+-- the difficulty text for a chart: its imported name, else Rebirth's
+function COMP.difficultyLabel(steps, short)
+    local name = COMP.importedChartName(steps)
+    if name then return name end
+    local diff = getDifficulty(steps:GetDifficulty())
+    return short and getShortDifficulty(diff) or diff
+end

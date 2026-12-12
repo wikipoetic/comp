@@ -41,6 +41,8 @@ name = "comp-native"
 version = "0.1.0"
 dependencies = [
  "dan-calc",
+ "dan-core",
+ "leoblack-parser",
 ]
 
 [[package]]

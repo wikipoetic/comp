@@ -28,6 +28,7 @@
 #include "Etterna/Singletons/GameState.h"
 #include "Etterna/Singletons/LuaManager.h"
 #include "Etterna/Singletons/SongManager.h"
+#include "Etterna/Models/Songs/SongCacheIndex.h"
 #include "RageUtil/File/RageFileManager.h"
 
 #include <algorithm>
@@ -52,7 +53,18 @@
 
 namespace {
 
-constexpr int EXPECTED_ABI = 3;
+/* A path in the game's folder as the OS wants it: ResolvePath gives
+ * "/C:/Games/comp/..." on Windows, which file APIs reject. */
+auto
+NativePath(const std::string& gamePath) -> std::string
+{
+	auto path = FILEMAN->ResolvePath(gamePath);
+	if (path.size() > 2 && path[0] == '/' && path[2] == ':')
+		path.erase(0, 1);
+	return path;
+}
+
+constexpr int EXPECTED_ABI = 4;
 constexpr double DAN_OD = 8.0;
 
 struct CompDanResult
@@ -80,6 +92,8 @@ struct CompConvertStatus
 	char phase[96];
 	char last_error[256];
 	char found[96];
+	unsigned sets_replaced;
+	unsigned rate_copies;
 };
 
 using EstimateFn = int (*)(const char*, double, double, CompDanResult*);
@@ -150,10 +164,13 @@ ChartToOsu(Steps& steps) -> std::string
 		for (auto it = nd.begin(t); it != nd.end(t); ++it)
 			lastRow = std::max(lastRow, it->first + std::max(0, it->second.iDuration));
 	const auto& etar = td->BuildAndGetEtar(lastRow + 1);
+	// etar leaves the offset out; add it so times match the music
+	const double offset = td->m_fBeat0OffsetInSeconds;
 	auto secondsAt = [&](int row) -> double {
 		if (etar.empty())
 			return 0.0;
-		return etar[std::clamp(row, 0, static_cast<int>(etar.size()) - 1)];
+		return etar[std::clamp(row, 0, static_cast<int>(etar.size()) - 1)] -
+			   offset;
 	};
 
 	std::vector<HitObject> objects;
@@ -243,6 +260,40 @@ LuaFunc_CompDanEstimate(lua_State* L)
 	return 1;
 }
 
+/* CompChartAsOsu(chartkey) -> the chart as Etterna plays it, as .osu
+ * text (note times from Etterna's own timing). For checking imports. */
+static int
+LuaFunc_CompChartAsOsu(lua_State* L)
+{
+	auto* steps = SONGMAN->GetStepsByChartkey(SArg(1));
+	if (steps == nullptr) {
+		lua_pushnil(L);
+		return 1;
+	}
+	const auto text = ChartToOsu(*steps);
+	lua_pushstring(L, text.c_str());
+	return 1;
+}
+
+/* CompForgetImportCache(): drop the song cache entries of the import packs.
+ * Etterna trusts its cache by default (BlindlyTrustCache), so a re-imported
+ * set in a folder of the same name would keep stale data and its notes
+ * would fail to load. Without the entries the songs are read from disk. */
+static int
+LuaFunc_CompForgetImportCache(lua_State* L)
+{
+	if (SONGINDEX != nullptr) {
+		for (const std::string pack : { "osu!lazer", "osu!", "Quaver" }) {
+			const auto prefix = "/Songs/" + pack + "/";
+			SONGINDEX->DeleteSongFromDBByCondition(
+			  "substr(dir, 1, " + std::to_string(prefix.size()) + ") = '" +
+			  prefix + "'");
+		}
+		Locator::getLogger()->info("comp: cleared the song cache of imported packs");
+	}
+	return 0;
+}
+
 /* CompDanAvailable() -> true when comp_native.dll is present and matches */
 static int
 LuaFunc_CompDanAvailable(lua_State* L)
@@ -270,10 +321,7 @@ LuaFunc_CompImportStart(lua_State* L)
 		return 1;
 	}
 	// comp's own Songs folder; the source games' folders are only read
-	auto songs = FILEMAN->ResolvePath("/Songs/");
-	// ResolvePath gives "/C:/Games/comp/Songs/" on Windows
-	if (songs.size() > 2 && songs[0] == '/' && songs[2] == ':')
-		songs.erase(0, 1);
+	const auto songs = NativePath("/Songs/");
 	Locator::getLogger()->info("comp: importing maps into {}", songs);
 	lua_pushboolean(L, convertStartFn(songs.c_str(), sources) != 0 ? 1 : 0);
 	return 1;
@@ -307,9 +355,63 @@ LuaFunc_CompImportStatus(lua_State* L)
 	setNumber("skipped", s.sets_skipped);
 	setNumber("charts", s.charts);
 	setNumber("errors", s.errors);
+	setNumber("replaced", s.sets_replaced);
+	setNumber("rateCopies", s.rate_copies);
 	setString("phase", s.phase);
 	setString("lastError", s.last_error);
 	setString("found", s.found);
+	return 1;
+}
+
+/* Copies an image into Assets/Avatars (keeping its name, adding " (2)" etc.
+ * if another picture has it) and returns the new file name, or "" on
+ * failure. */
+static std::string
+AddAvatarFile(const std::filesystem::path& src)
+{
+	namespace fs = std::filesystem;
+	std::error_code ec;
+	if (!fs::is_regular_file(src, ec))
+		return "";
+	auto ext = src.extension().wstring();
+	std::transform(ext.begin(), ext.end(), ext.begin(), ::towlower);
+	if (ext != L".png" && ext != L".jpg" && ext != L".jpeg")
+		return "";
+	const fs::path dir = fs::u8path(NativePath("/Assets/Avatars/"));
+	fs::create_directories(dir, ec);
+
+	const auto stem = src.stem().wstring();
+	fs::path dst = dir / (stem + ext);
+	for (int n = 2; fs::exists(dst, ec); ++n) {
+		// the same picture added before: use it again
+		if (fs::file_size(dst, ec) == fs::file_size(src, ec))
+			break;
+		dst = dir / (stem + L" (" + std::to_wstring(n) + L")" + ext);
+	}
+	if (!fs::exists(dst, ec) && !fs::copy_file(src, dst, ec)) {
+		Locator::getLogger()->warn("comp: could not copy avatar: {}",
+								   ec.message());
+		return "";
+	}
+	auto utf8 = [](const std::u8string& u) {
+		return std::string(u.begin(), u.end());
+	};
+	Locator::getLogger()->info("comp: added avatar {}", utf8(dst.u8string()));
+	// the game caches folder listings: without this the avatar page
+	// wouldn't see the new file
+	FILEMAN->FlushDirCache("/Assets/Avatars/");
+	return utf8(dst.filename().u8string());
+}
+
+/* CompAddAvatarFile(path) -> file name in Assets/Avatars, or nil */
+static int
+LuaFunc_CompAddAvatarFile(lua_State* L)
+{
+	const auto name = AddAvatarFile(std::filesystem::u8path(std::string(SArg(1))));
+	if (name.empty())
+		lua_pushnil(L);
+	else
+		lua_pushstring(L, name.c_str());
 	return 1;
 }
 
@@ -337,41 +439,11 @@ LuaFunc_CompPickAvatar(lua_State* L)
 		ShowWindow(hwnd, SW_RESTORE);
 		SetForegroundWindow(hwnd);
 	}
-	if (!picked) {
+	const auto name = picked ? AddAvatarFile(std::filesystem::path(file)) : "";
+	if (name.empty())
 		lua_pushnil(L);
-		return 1;
-	}
-	namespace fs = std::filesystem;
-	std::error_code ec;
-	const fs::path src(file);
-	const fs::path dir = fs::u8path(FILEMAN->ResolvePath("/Assets/Avatars/"));
-	fs::create_directories(dir, ec);
-
-	// keep the name; add " (2)" etc. if another picture has it already
-	auto stem = src.stem().wstring();
-	auto ext = src.extension().wstring();
-	std::transform(ext.begin(), ext.end(), ext.begin(), ::towlower);
-	fs::path dst = dir / (stem + ext);
-	for (int n = 2; fs::exists(dst, ec); ++n) {
-		if (fs::file_size(dst, ec) == fs::file_size(src, ec) &&
-			fs::equivalent(dst, src, ec) == false) {
-			// same size: likely the same picture added before; reuse it
-			break;
-		}
-		dst = dir / (stem + L" (" + std::to_wstring(n) + L")" + ext);
-	}
-	if (!fs::exists(dst, ec) && !fs::copy_file(src, dst, ec)) {
-		Locator::getLogger()->warn("comp: could not copy avatar: {}",
-								   ec.message());
-		lua_pushnil(L);
-		return 1;
-	}
-	auto utf8 = [](const std::u8string& u) {
-		return std::string(u.begin(), u.end());
-	};
-	Locator::getLogger()->info("comp: added avatar {}", utf8(dst.u8string()));
-	const auto name = utf8(dst.filename().u8string());
-	lua_pushstring(L, name.c_str());
+	else
+		lua_pushstring(L, name.c_str());
 	return 1;
 #else
 	lua_pushnil(L);
@@ -383,6 +455,9 @@ static void
 LuaFunc_Register_CompDan(lua_State* L)
 {
 	lua_register(L, "CompPickAvatar", LuaFunc_CompPickAvatar);
+	lua_register(L, "CompAddAvatarFile", LuaFunc_CompAddAvatarFile);
+	lua_register(L, "CompChartAsOsu", LuaFunc_CompChartAsOsu);
+	lua_register(L, "CompForgetImportCache", LuaFunc_CompForgetImportCache);
 	lua_register(L, "CompImportDetect", LuaFunc_CompImportDetect);
 	lua_register(L, "CompImportStart", LuaFunc_CompImportStart);
 	lua_register(L, "CompImportStatus", LuaFunc_CompImportStatus);
