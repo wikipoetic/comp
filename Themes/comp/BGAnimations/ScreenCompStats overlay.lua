@@ -228,12 +228,29 @@ local ry = headerH + pad
 local danH = H * 0.13
 t[#t + 1] = box(rightX, ry, rightW, danH)
 t[#t + 1] = label {x = rightX + pad * 0.5, y = ry + pad * 0.6, text = "Dan estimate (4K Reform)"}
+-- dan badge: the comp "c" with the dan in the accent colour
+local badge = danH * 0.5
+local danEstimate = COMP.dans and COMP.dans.estimate() or {}
+t[#t + 1] = Def.Sprite {
+    Texture = THEME:GetPathG("", "comp logo"),
+    InitCommand = function(self)
+        self:halign(0):valign(0.5):xy(rightX + pad * 0.5, ry + danH * 0.62):zoomto(badge, badge)
+        self:diffusealpha(danEstimate.dan and 1 or 0.25)
+    end,
+}
 t[#t + 1] = label {
-    x = rightX + pad * 0.5, y = ry + danH * 0.62, zoom = textZoom * 0.85, dim = true,
-    maxwidth = rightW - pad,
+    font = "Common Large", x = rightX + pad * 0.5 + badge * 1.1, y = ry + danH * 0.45, zoom = 0.4,
+    text = danEstimate.dan and COMP.dans.name(danEstimate.dan) or "",
+    init = function(self) self:diffuse(accent()) end, accent = true,
+}
+t[#t + 1] = label {
+    x = rightX + pad * 0.5 + badge * 1.1, y = ry + danH * 0.75, zoom = textZoom * 0.75, dim = true,
+    maxwidth = rightW - pad - badge * 1.1,
     init = function(self)
         if COMP.dans ~= nil and COMP.dans.summaryText ~= nil then
-            self:settext(COMP.dans.summaryText())
+            local summary = COMP.dans.summaryText()
+            -- the badge shows the dan itself; keep the detail line
+            self:settext(danEstimate.dan and summary:gsub("^[^\n]*\n", "") or summary)
             self:diffuse(text())
         else
             self:settext("Shows after your first scored 4K plays.")
