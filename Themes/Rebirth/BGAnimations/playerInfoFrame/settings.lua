@@ -7224,7 +7224,7 @@ local function rightFrame()
                 InitCommand = function(self)
                     self:halign(0)
                     self:zoomto(100,100)
-                    self:diffusealpha(0.6)
+                    self:diffusealpha(0.22) -- comp: faint so the choice text stays readable with any accent
                     registerActorToColorConfigElement(self, "options", "Cursor")
                 end,
             }
