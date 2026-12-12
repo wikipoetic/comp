@@ -90,7 +90,7 @@ local danPanel = Def.ActorFrame {
         end
     end,
     Def.Sprite {Name = "Badge", InitCommand = function(self) self:halign(0.5):valign(0.5):xy(px(18) + badgeH * 0.55, h1 * 0.58) end},
-    U.text {name = "Name", x = px(24) + badgeH * 1.15, y = h1 * 0.5, zoom = z(36), large = true, color = U.accent(), maxwidth = danW * 0.3},
+    U.text {name = "Name", x = px(24) + badgeH * 1.15, y = h1 * 0.5, zoom = z(36), large = true, color = "accent", maxwidth = danW * 0.3},
     U.text {name = "Raw", x = px(24) + badgeH * 1.15, y = h1 * 0.72, zoom = z(13), color = U.DIM, maxwidth = danW * 0.3},
 }
 for i, tile in ipairs(COMP.dans.TILES) do
@@ -178,7 +178,7 @@ local graph = Def.ActorFrame {
     end,
     U.text {name = "Title", x = pad + px(18), y = y2 + px(36), zoom = z(22), color = U.TEXT},
     U.text {name = "Period", x = pad + px(18), y = y2 + px(64), zoom = z(14), color = U.DIM},
-    U.text {name = "Now", x = pad + graphW - px(18), y = y2 + px(38), zoom = z(34), large = true, color = U.accent(), align = 1},
+    U.text {name = "Now", x = pad + graphW - px(18), y = y2 + px(38), zoom = z(34), large = true, color = "accent", align = 1},
     U.text {name = "Change", x = pad + graphW - px(18), y = y2 + px(68), zoom = z(14), color = U.GOOD, align = 1},
     U.text {name = "Empty", x = gx + gw / 2, y = gy + gh / 2, zoom = z(16), color = U.DIM, align = 0.5,
         text = "Play a few charts to see your rating over time"},
@@ -209,16 +209,16 @@ for i, s in ipairs(S.SKILLS) do
         U.text {x = 0, y = 0, zoom = z(16), color = U.TEXT, text = S.SKILL_NAMES[s]},
         U.text {x = skW - px(36), y = 0, zoom = z(16), color = U.TEXT, align = 1,
             text = latest[s] and string.format("%.2f", latest[s]) or "-"},
-        U.bar(0, px(14), skW - px(36), px(6), "Bar") .. {
+        U.bar(0, px(14), skW - px(36), px(6), "Bar", s ~= "overall") .. {
             OnCommand = function(self)
                 self:playcommand("SetBar", {fraction = (latest[s] or 0) / math.max(1, topSkill * 1.05),
-                    color = s == "overall" and U.TEXT or U.accent()})
+                    color = s == "overall" and U.TEXT or nil})
             end,
         },
     }
 end
 t[#t + 1] = Def.Quad {
-    InitCommand = function(self) self:halign(0):valign(0.5):zoomto(px(3), px(34)):diffuse(U.accent()) end,
+    InitCommand = function(self) self:halign(0):valign(0.5):zoomto(px(3), px(34)) U.paint(self, "fill") end,
     GraphMessageCommand = function(self) end,
     OnCommand = function(self) self:playcommand("Mark") end,
     MarkCommand = function(self)

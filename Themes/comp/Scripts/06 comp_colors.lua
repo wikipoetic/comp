@@ -126,9 +126,13 @@ end
 function COMP.setAccentHex(hex)
     if not validHex(hex) then return false end
     compConfig:get_data().AccentColor = hex:upper()
+    -- a single accent picked the classic way is a solid theme
+    local theme = compConfig:get_data().Theme
+    if theme then theme.Colors = hex:upper():sub(1, 7) theme.Mode = "solid" theme.Preset = "" end
     compConfig:set_dirty()
     compConfig:save()
     MESSAGEMAN:Broadcast("ColorConfigUpdated")
+    MESSAGEMAN:Broadcast("CompThemeChanged")
     return true
 end
 

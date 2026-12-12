@@ -72,12 +72,12 @@ t[#t + 1] = P.cardActor(cardW, cardH, {badges = 5}) .. {
 local sumX = pad * 2 + cardW
 local sumW = W - sumX - pad
 t[#t + 1] = U.panel(sumX, headerH + pad, sumW, cardH, "Achievements")
-t[#t + 1] = U.text {x = sumX + px(18), y = headerH + pad + px(92), zoom = z(64), large = true, color = U.accent(),
+t[#t + 1] = U.text {x = sumX + px(18), y = headerH + pad + px(92), zoom = z(64), large = true, color = "accent",
     text = string.format("%d", unlockedCount)}
 t[#t + 1] = U.text {x = sumX + px(18), y = headerH + pad + px(150), zoom = z(17), color = U.DIM,
     text = string.format("of %d unlocked   ·   %d badges", #list, #P.badges())}
 -- progress ring stand-in: a bar
-t[#t + 1] = U.bar(sumX + px(18), headerH + pad + cardH - px(28), sumW - px(36), px(6), "Total") .. {
+t[#t + 1] = U.bar(sumX + px(18), headerH + pad + cardH - px(28), sumW - px(36), px(6), "Total", true) .. {
     OnCommand = function(self) self:playcommand("SetBar", {fraction = unlockedCount / math.max(1, #list)}) end,
 }
 
@@ -130,7 +130,7 @@ for r = 1, visibleRows do
         U.rect(0, 0, px(3), rowH - px(6), U.accent(), "Bar"),
         U.text {name = "Name", x = px(18), y = px(18), zoom = z(20), color = U.TEXT},
         U.text {name = "Desc", x = px(18), y = px(42), zoom = z(14), color = U.DIM, maxwidth = W * 0.22},
-        U.text {name = "Feat", x = W * 0.25, y = px(18), zoom = z(13), color = U.accent(), align = 0},
+        U.text {name = "Feat", x = W * 0.25, y = px(18), zoom = z(13), color = "accent", align = 0},
         U.text {name = "Progress", x = W * 0.25, y = px(42), zoom = z(14), color = U.DIM},
         U.bar(W * 0.25 + px(110), px(38), px(140), px(5), "PBar"),
     }

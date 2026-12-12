@@ -94,6 +94,9 @@ $licenseFiles = @{
     "GLEW.txt" = "extern\glew-1.5.8\LICENSE.txt"
     "Discord-SDK.txt" = "extern\discord\License-Notices.txt"
     "Inter-OFL.txt" = "tools\fonts\inter\LICENSE.txt"
+    "Manrope-OFL.txt" = "tools\fonts\manrope\OFL.txt"
+    "Montserrat-OFL.txt" = "tools\fonts\montserrat\OFL.txt"
+    "PlusJakartaSans-OFL.txt" = "tools\fonts\plusjakartasans\OFL.txt"
     "mania-tracker.txt" = "extern\mania-tracker\LICENSE"
     "dan-calc-LeoBlack.txt" = "extern\mania-tracker\algorithms\dan-calc\LICENSE-LEOBLACK"
 }

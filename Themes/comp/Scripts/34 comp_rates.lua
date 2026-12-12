@@ -1,4 +1,4 @@
--- comp rates: any rate from 0.05x to 3x in 0.01 steps (hold Ctrl), but
+-- comp rates: any rate from 0.05x to 3x in 0.01 steps (Ctrl+{ / Ctrl+}), but
 -- only rates on 0.05 steps are ranked, and scores under 0.5x aren't saved
 -- (both enforced by the engine in StageStats.cpp; this is for the UI).
 
@@ -32,9 +32,7 @@ function R.note(rate)
     return nil
 end
 
--- Rebirth's rate keys: 0.1 / 0.05 steps, plus 0.01 with Ctrl held
+-- rate keys step 0.05x (Ctrl+{ / Ctrl+} on song select step 0.01x)
 function changeMusicRate(direction, useSmallIncrement)
-    local inc = useSmallIncrement and 0.05 or 0.1
-    if INPUTFILTER:IsControlPressed() then inc = 0.01 end
-    setMusicRate(R.round(getCurRateValue() + inc * (direction or 1)))
+    setMusicRate(R.round(getCurRateValue() + 0.05 * (direction or 1)))
 end

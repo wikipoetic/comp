@@ -69,8 +69,8 @@ local function songItem()
             Name = "Banner",
             InitCommand = function(self) self:halign(0):xy(-wheelW / 2 + px(14), 0) end,
         },
-        U.text {name = "Title", x = -wheelW / 2 + px(170), y = -px(14), zoom = z(22), color = U.TEXT, maxwidth = wheelW * 0.5},
-        U.text {name = "Artist", x = -wheelW / 2 + px(170), y = px(16), zoom = z(15), color = U.DIM, maxwidth = wheelW * 0.5},
+        U.text {name = "Title", x = -wheelW / 2 + px(170), y = -px(13), zoom = z(19), color = U.TEXT, maxwidth = wheelW * 0.5},
+        U.text {name = "Artist", x = -wheelW / 2 + px(170), y = px(15), zoom = z(14), color = U.DIM, maxwidth = wheelW * 0.5},
         Def.Sprite {Name = "Badge", InitCommand = function(self) self:halign(0.5):xy(wheelW / 2 - px(150), 0) end},
         U.text {name = "DanName", x = wheelW / 2 - px(110), y = -px(12), zoom = z(17), color = U.TEXT},
         U.text {name = "MSD", x = wheelW / 2 - px(110), y = px(14), zoom = z(15), color = U.DIM},
@@ -102,9 +102,9 @@ local function groupItem()
         Name = "GroupFrame",
         U.rect(-wheelW / 2, -itemH / 2 + px(3), wheelW, itemH - px(6), U.SURFACE2, "BG"),
         U.rect(-wheelW / 2, -itemH / 2 + px(3), px(4), itemH - px(6), U.FAINT, "Stripe"),
-        U.text {name = "Title", x = -wheelW / 2 + px(28), y = -px(12), zoom = z(24), color = U.TEXT, maxwidth = wheelW * 0.7},
+        U.text {name = "Title", x = -wheelW / 2 + px(28), y = -px(12), zoom = z(21), color = U.TEXT, maxwidth = wheelW * 0.7},
         U.text {name = "Info", x = -wheelW / 2 + px(28), y = px(18), zoom = z(15), color = U.DIM},
-        U.text {name = "Avg", x = wheelW / 2 - px(18), y = 0, zoom = z(20), color = U.accent(), align = 1},
+        U.text {name = "Avg", x = wheelW / 2 - px(18), y = 0, zoom = z(18), color = "accent", align = 1},
     }
 end
 
@@ -119,7 +119,7 @@ local function groupUpdater(f, pack, isCurrent)
 end
 
 local visible = true
-local t = Def.ActorFrame {}
+local t = Def.ActorFrame {U.painter()}
 
 t[#t + 1] = Def.ActorFrame {
     Name = "WheelFile",
@@ -254,25 +254,37 @@ local panel = Def.ActorFrame {
     end,
 }
 local ph = H - TOP - pad * 2
+local inner = panelW - px(48)
 panel[#panel + 1] = U.rect(0, 0, panelW, ph, U.alpha(U.SURFACE, 0.94))
-panel[#panel + 1] = U.rect(0, 0, px(48), px(3), U.accent())
+panel[#panel + 1] = U.rect(0, 0, px(48), px(3), "accent")
 
--- title block
-panel[#panel + 1] = U.text {name = "Title", x = px(24), y = px(44), zoom = z(38), large = true, color = U.TEXT, maxwidth = panelW - px(48)}
-panel[#panel + 1] = U.text {name = "Artist", x = px(24), y = px(84), zoom = z(18), color = U.DIM, maxwidth = panelW - px(48)}
-panel[#panel + 1] = U.text {name = "ChartName", x = px(24), y = px(112), zoom = z(18), color = U.accent(), maxwidth = panelW - px(48)}
+-- banner and title block
+local bw = math.floor(inner * 0.34)
+local bh = math.floor(bw / 3.2)
+local y0 = px(24)
+panel[#panel + 1] = U.rect(px(24), y0, bw, bh, U.SURFACE2)
+panel[#panel + 1] = Def.Sprite {
+    Name = "Banner",
+    InitCommand = function(self) self:halign(0):valign(0):xy(px(24), y0) end,
+}
+local tx = px(24) + bw + px(20)
+local tw = panelW - tx - px(24)
+panel[#panel + 1] = U.text {name = "Title", x = tx, y = y0 + bh * 0.24, zoom = z(28), large = true, color = U.TEXT, maxwidth = tw}
+panel[#panel + 1] = U.text {name = "Artist", x = tx, y = y0 + bh * 0.58, zoom = z(16), color = U.DIM, maxwidth = tw}
+panel[#panel + 1] = U.text {name = "ChartName", x = tx, y = y0 + bh * 0.86, zoom = z(16), color = "accent", maxwidth = tw}
 
 -- difficulty chips
-local chipW, chipH = px(118), px(54)
-local maxChips = math.floor((panelW - px(48)) / (chipW + px(8)))
+local chipY = y0 + bh + px(18)
+local chipW, chipH = px(112), px(50)
+local maxChips = math.floor(inner / (chipW + px(8)))
 for i = 1, maxChips do
     panel[#panel + 1] = Def.ActorFrame {
         Name = "Chip" .. i,
-        InitCommand = function(self) self:xy(px(24) + (i - 1) * (chipW + px(8)), px(140)) end,
+        InitCommand = function(self) self:xy(px(24) + (i - 1) * (chipW + px(8)), chipY) end,
         U.rect(0, 0, chipW, chipH, U.SURFACE2, "BG"),
         U.rect(0, 0, chipW, px(3), U.FAINT, "Top"),
-        U.text {name = "MSD", x = px(10), y = px(22), zoom = z(19), color = U.TEXT},
-        U.text {name = "Label", x = px(10), y = px(42), zoom = z(12), color = U.DIM, maxwidth = chipW - px(20)},
+        U.text {name = "MSD", x = px(10), y = px(20), zoom = z(17), color = U.TEXT},
+        U.text {name = "Label", x = px(10), y = px(38), zoom = z(12), color = U.DIM, maxwidth = chipW - px(20)},
         UIElements.QuadButton(1) .. {
             InitCommand = function(self) self:halign(0):valign(0):zoomto(chipW, chipH):diffusealpha(0) end,
             MouseDownCommand = function(self)
@@ -288,57 +300,79 @@ for i = 1, maxChips do
 end
 
 -- the big numbers: MSD, chart dan, rate
-local bigY = px(218)
-panel[#panel + 1] = U.text {x = px(24), y = bigY + px(14), zoom = z(14), color = U.DIM, text = U.spaced("MSD")}
-panel[#panel + 1] = U.text {name = "BigMSD", x = px(24), y = bigY + px(64), zoom = z(64), large = true, color = U.TEXT}
-panel[#panel + 1] = U.text {name = "TopSkill", x = px(24), y = bigY + px(108), zoom = z(16), color = U.DIM}
-local danX = panelW * 0.36
-panel[#panel + 1] = U.text {x = danX, y = bigY + px(14), zoom = z(14), color = U.DIM, text = U.spaced("Chart dan")}
-panel[#panel + 1] = Def.Sprite {Name = "DanBadge", InitCommand = function(self) self:halign(0):valign(0.5):xy(danX, bigY + px(68)) end}
-panel[#panel + 1] = U.text {name = "DanName", x = danX + px(110), y = bigY + px(58), zoom = z(28), large = true, color = U.accent()}
-panel[#panel + 1] = U.text {name = "DanTile", x = danX + px(110), y = bigY + px(92), zoom = z(15), color = U.DIM}
-local rateX = panelW * 0.72
-panel[#panel + 1] = U.text {x = rateX, y = bigY + px(14), zoom = z(14), color = U.DIM, text = U.spaced("Rate")}
-panel[#panel + 1] = U.text {name = "Rate", x = rateX, y = bigY + px(64), zoom = z(52), large = true, color = U.TEXT}
-panel[#panel + 1] = U.text {name = "RateNote", x = rateX, y = bigY + px(108), zoom = z(15), color = U.DIM}
+local bigY = chipY + chipH + px(22)
+local col2 = inner * 0.33 + px(24)
+local col3 = inner * 0.72 + px(24)
+local label = function(x, text) return U.text {x = x, y = bigY, zoom = z(12), color = U.DIM, text = U.spaced(text)} end
+panel[#panel + 1] = label(px(24), "MSD")
+panel[#panel + 1] = U.text {name = "BigMSD", x = px(24), y = bigY + px(42), zoom = z(40), large = true, color = U.TEXT}
+panel[#panel + 1] = U.text {name = "TopSkill", x = px(24), y = bigY + px(80), zoom = z(14), color = U.DIM}
+panel[#panel + 1] = label(col2, "Chart dan")
+panel[#panel + 1] = Def.Sprite {Name = "DanBadge", InitCommand = function(self) self:halign(0):valign(0.5):xy(col2, bigY + px(52)) end}
+panel[#panel + 1] = U.text {name = "DanName", x = col2 + px(82), y = bigY + px(40), zoom = z(24), large = true, color = "accent"}
+panel[#panel + 1] = U.text {name = "DanTile", x = col2 + px(82), y = bigY + px(70), zoom = z(14), color = U.DIM}
+panel[#panel + 1] = label(col3, "Rate")
+panel[#panel + 1] = U.text {name = "Rate", x = col3, y = bigY + px(42), zoom = z(40), large = true, color = U.TEXT}
+panel[#panel + 1] = U.text {name = "RateNote", x = col3, y = bigY + px(80), zoom = z(14), color = U.DIM}
+-- the rate is a button: left click up, right click down, wheel both ways
+panel[#panel + 1] = UIElements.QuadButton(1) .. {
+    InitCommand = function(self) self:halign(0):valign(0):xy(col3 - px(8), bigY - px(10)):zoomto(inner * 0.28, px(104)):diffusealpha(0) end,
+    MouseDownCommand = function(self, p)
+        if p.event == "DeviceButton_left mouse button" then changeMusicRate(1)
+        elseif p.event == "DeviceButton_right mouse button" then changeMusicRate(-1) end
+    end,
+    MouseScrollMessageCommand = function(self, p)
+        if isOver(self) then changeMusicRate(p.direction == "Up" and 1 or -1) end
+    end,
+}
 
 -- facts line
-panel[#panel + 1] = U.rect(px(24), bigY + px(134), panelW - px(48), 1, U.LINE)
-panel[#panel + 1] = U.text {name = "Facts", x = px(24), y = bigY + px(160), zoom = z(17), color = U.TEXT, maxwidth = panelW - px(48)}
+local factsY = bigY + px(112)
+panel[#panel + 1] = U.rect(px(24), factsY - px(14), inner, 1, U.LINE)
+panel[#panel + 1] = U.text {name = "Facts", x = px(24), y = factsY + px(8), zoom = z(15), color = U.TEXT, maxwidth = inner}
+
+-- note density over the song
+local graphY = factsY + px(30)
+local graphH = px(96)
+panel[#panel + 1] = U.rect(px(24), graphY, inner, graphH, U.alpha(U.SURFACE2, 0.6))
+panel[#panel + 1] = Def.ActorMultiVertex {
+    Name = "Density",
+    InitCommand = function(self) self:xy(px(24), graphY) self:SetDrawState {Mode = "DrawMode_QuadStrip"} end,
+}
+panel[#panel + 1] = U.text {name = "PeakNPS", x = px(24) + inner - px(8), y = graphY + px(12), zoom = z(12), color = U.DIM, align = 1}
 
 -- skillset bars, two columns
-local skY = bigY + px(196)
-local colW = (panelW - px(72)) / 2
+local skY = graphY + graphH + px(26)
+local colW = (inner - px(24)) / 2
 for i, name in ipairs(SKILLS) do
     local col = (i - 1) % 2
     local row = math.floor((i - 1) / 2)
     panel[#panel + 1] = Def.ActorFrame {
         Name = "Skill" .. i,
-        InitCommand = function(self) self:xy(px(24) + col * (colW + px(24)), skY + row * px(42)) end,
-        U.text {x = 0, y = 0, zoom = z(15), color = U.DIM, text = name},
-        U.text {name = "Value", x = colW, y = 0, zoom = z(15), color = U.TEXT, align = 1},
-        U.bar(0, px(12), colW, px(5), "Bar"),
+        InitCommand = function(self) self:xy(px(24) + col * (colW + px(24)), skY + row * px(36)) end,
+        U.text {x = 0, y = 0, zoom = z(14), color = U.DIM, text = name},
+        U.text {name = "Value", x = colW, y = 0, zoom = z(14), color = U.TEXT, align = 1},
+        U.bar(0, px(11), colW, px(4), "Bar", true),
     }
 end
 
--- local scores at this rate and others
-local scY = skY + 4 * px(42) + px(18)
-panel[#panel + 1] = U.text {x = px(24), y = scY, zoom = z(14), color = U.DIM, text = U.spaced("Your scores")}
-local scoreRows = math.max(1, math.floor((ph - scY - px(70)) / px(34)))
+-- your scores on this chart
+local scY = skY + 4 * px(36) + px(10)
+panel[#panel + 1] = U.text {x = px(24), y = scY, zoom = z(12), color = U.DIM, text = U.spaced("Your scores")}
+local scoreRows = math.max(1, math.floor((ph - scY - px(60)) / px(30)))
 for i = 1, scoreRows do
     panel[#panel + 1] = Def.ActorFrame {
         Name = "Score" .. i,
-        InitCommand = function(self) self:xy(px(24), scY + px(16) + i * px(34)) end,
-        U.text {name = "Wife", x = 0, y = 0, zoom = z(17), color = U.TEXT},
-        U.text {name = "Rate", x = px(140), y = 0, zoom = z(15), color = U.DIM},
-        U.text {name = "SSR", x = px(240), y = 0, zoom = z(15), color = U.DIM},
-        U.text {name = "Judges", x = px(360), y = 0, zoom = z(14), color = U.FAINT},
-        U.text {name = "Date", x = panelW - px(48), y = 0, zoom = z(14), color = U.FAINT, align = 1},
+        InitCommand = function(self) self:xy(px(24), scY + px(8) + i * px(30)) end,
+        U.text {name = "Wife", x = 0, y = 0, zoom = z(15), color = U.TEXT},
+        U.text {name = "Rate", x = px(120), y = 0, zoom = z(14), color = U.DIM},
+        U.text {name = "SSR", x = px(200), y = 0, zoom = z(14), color = U.DIM},
+        U.text {name = "Judges", x = px(300), y = 0, zoom = z(13), color = U.FAINT},
+        U.text {name = "Date", x = inner, y = 0, zoom = z(13), color = U.FAINT, align = 1},
     }
 end
-panel[#panel + 1] = U.text {x = px(24), y = ph - px(24), zoom = z(14), color = U.FAINT,
-    text = "Left/Right songs   ·   Enter play   ·   Up Up / Down Down difficulty   ·   EffectUp/Down rate (Ctrl 0.01)   ·   right click pause music",
-    maxwidth = panelW - px(48)}
+panel[#panel + 1] = U.text {x = px(24), y = ph - px(22), zoom = z(13), color = U.FAINT, maxwidth = inner,
+    text = "Left/Right songs  ·  Enter play  ·  Up Up / Down Down difficulty  ·  rate: click it, EffectUp/Down, Ctrl+{ Ctrl+} for 0.01  ·  right click: pause music"}
 
 local function scoresFor(steps)
     local out = {}
@@ -363,6 +397,15 @@ panel.SetCommand = function(self)
         chartName = getDifficulty(steps:GetDifficulty()) .. (steps:GetAuthorCredit() ~= "" and ("  ·  " .. steps:GetAuthorCredit()) or "")
     end
     self:GetChild("ChartName"):settext(chartName or "")
+    local banner = self:GetChild("Banner")
+    local bpath = song:GetBannerPath() or song:GetBackgroundPath()
+    if bpath then
+        if banner.path ~= bpath then banner:Load(bpath) banner.path = bpath end
+        banner:visible(true):scaletocover(0, 0, bw, bh):xy(px(24), y0):halign(0):valign(0)
+        banner:zoomto(bw, bh)
+    else
+        banner:visible(false)
+    end
 
     local charts = WHEELDATA:GetChartsMatchingFilter(song)
     for i = 1, maxChips do
@@ -372,8 +415,7 @@ panel.SetCommand = function(self)
         chip:visible(c ~= nil)
         if c then
             local col = colorByDifficulty(GetCustomDifficulty(c:GetStepsType(), c:GetDifficulty()))
-            local sel = c == steps
-            chip:GetChild("BG"):diffuse(sel and U.alpha(U.accent(), 0.18) or U.SURFACE2)
+            chip:GetChild("BG"):diffuse(c == steps and U.alpha(U.accent(), 0.18) or U.SURFACE2)
             chip:GetChild("Top"):diffuse(col)
             chip:GetChild("MSD"):settextf("%.2f", c:GetMSD(r, 1))
             local cd = danFor(c)
@@ -399,15 +441,16 @@ panel.SetCommand = function(self)
     local badge = self:GetChild("DanBadge")
     if cd then
         badge:visible(true):Load(COMP.dans.badgePath(cd.dan, cd.family))
-        badge:zoom(px(96) / badge:GetHeight())
-        self:GetChild("DanName"):settext(COMP.dans.name(cd.dan, cd.family) .. " dan")
+        badge:zoom(px(72) / badge:GetHeight())
+        local dx = col2 + badge:GetZoomedWidth() + px(12)
+        self:GetChild("DanName"):settext(COMP.dans.name(cd.dan, cd.family) .. " dan"):x(dx)
         local tile = cd.tiles and cd.tiles[1]
-        self:GetChild("DanTile"):settextf("%s%.2f", tile and (tile:sub(1, 1):upper() .. tile:sub(2) .. "   ·   ") or "", cd.dan)
+        self:GetChild("DanTile"):settextf("%s%.2f", tile and (tile:sub(1, 1):upper() .. tile:sub(2) .. "  ·  ") or "", cd.dan):x(dx)
     else
         badge:visible(false)
         local dance = steps:GetStepsType() == "StepsType_Dance_Single"
-        self:GetChild("DanName"):settext(dance and "working…" or "-")
-        self:GetChild("DanTile"):settext(dance and "" or "4K only")
+        self:GetChild("DanName"):settext(dance and "working…" or "-"):x(col2)
+        self:GetChild("DanTile"):settext(dance and "" or "4K only"):x(col2)
     end
 
     self:GetChild("Rate"):settext(COMP.rates.text(r))
@@ -419,8 +462,24 @@ panel.SetCommand = function(self)
     local bpms = song:GetDisplayBpms()
     local bpm = bpms and (math.abs(bpms[1] - bpms[2]) < 0.5 and string.format("%d", bpms[1] * r + 0.5) or
         string.format("%d-%d", bpms[1] * r + 0.5, bpms[2] * r + 0.5)) or "?"
-    self:GetChild("Facts"):settextf("%s   ·   %s BPM   ·   %d notes   ·   %.1f NPS",
+    self:GetChild("Facts"):settextf("%s   ·   %s BPM   ·   %d notes   ·   %.1f NPS average",
         SecondsToMMSS(len), bpm, notes, len > 0 and notes / len or 0)
+
+    -- density graph from the calculator's notes-per-second vector
+    local vec = steps:GetCDGraphVectors(math.max(0.05, r))
+    local nps = vec and vec[1] or {}
+    local verts, peak = {}, 1
+    for _, v in ipairs(nps) do peak = math.max(peak, v * 2) end
+    local n = #nps
+    for i, v in ipairs(nps) do
+        local x = n > 1 and (i - 1) / (n - 1) * inner or 0
+        local y = graphH - (v * 2) / peak * (graphH - px(8))
+        local c = COMP.theme.colorFor(panelX + px(24) + x, 0)
+        verts[#verts + 1] = {{x, y, 0}, {c[1], c[2], c[3], 0.85}}
+        verts[#verts + 1] = {{x, graphH, 0}, {c[1], c[2], c[3], 0.12}}
+    end
+    self:GetChild("Density"):SetVertices(verts)
+    self:GetChild("PeakNPS"):settextf("peak %d NPS", math.floor(peak + 0.5))
 
     local scores = scoresFor(steps)
     for i = 1, scoreRows do
@@ -443,20 +502,26 @@ panel.SetCommand = function(self)
     if #scores == 0 then
         self:GetChild("Score1"):visible(true)
         self:GetChild("Score1"):GetChild("Wife"):settext("Not played yet"):diffuse(U.DIM)
-        for _, n in ipairs({"Rate", "SSR", "Judges", "Date"}) do self:GetChild("Score1"):GetChild(n):settext("") end
+        for _, nm in ipairs({"Rate", "SSR", "Judges", "Date"}) do self:GetChild("Score1"):GetChild(nm):settext("") end
     end
+    -- Discord shows what's selected
+    COMP.discord.refreshSoon()
 end
 
--- difficulty: Up Up / Down Down; rate: EffectUp / EffectDown
+-- difficulty: Up Up / Down Down; rate: EffectUp/Down (0.05), Ctrl+{ / Ctrl+} (0.01)
 panel.BeginCommand = function(self)
     local scr = SCREENMAN:GetTopScreen()
     local last, lastTime = nil, 0
     scr:AddInputCallback(function(event)
         if not CONTEXTMAN:CheckContextSet(scr:GetName(), "Main1") then return end
         if event.type == "InputEventType_Release" then return end
-        local b = event.button
+        local b, key = event.button, event.DeviceInput.button
+        if INPUTFILTER:IsControlPressed() and (key == "DeviceButton_[" or key == "DeviceButton_]") then
+            setMusicRate(COMP.rates.round(getCurRateValue() + (key == "DeviceButton_]" and 0.01 or -0.01)))
+            return
+        end
         if b == "EffectUp" or b == "EffectDown" then
-            changeMusicRate(b == "EffectUp" and 1 or -1, INPUTFILTER:IsShiftPressed())
+            changeMusicRate(b == "EffectUp" and 1 or -1)
             return
         end
         if event.type ~= "InputEventType_FirstPress" then return end
@@ -496,7 +561,7 @@ bar[#bar + 1] = Def.Sprite {
     Texture = THEME:GetPathG("", "comp logo"),
     InitCommand = function(self) self:halign(0):valign(0.5):xy(pad, TOP / 2):zoomto(px(58), px(58)) end,
 }
-bar[#bar + 1] = U.text {x = pad + px(70), y = TOP / 2, zoom = z(34), large = true, color = U.TEXT, text = "comp"}
+bar[#bar + 1] = U.text {x = pad + px(70), y = TOP / 2, zoom = z(30), large = true, color = "accent", text = "comp"}
 
 local navItems = {
     {"Play", function() MESSAGEMAN:Broadcast("GeneralTabSet") end},
@@ -525,8 +590,8 @@ for i, item in ipairs(navItems) do
             self:GetChild("Label"):diffuse(on and U.TEXT or U.DIM)
             self:GetChild("Under"):diffusealpha(on and 1 or 0)
         end,
-        U.text {name = "Label", x = navW / 2, y = TOP / 2, zoom = z(19), color = U.DIM, align = 0.5, text = item[1]},
-        U.rect(navW * 0.2, TOP - px(4), navW * 0.6, px(3), U.accent(), "Under"),
+        U.text {name = "Label", x = navW / 2, y = TOP / 2, zoom = z(17), color = U.DIM, align = 0.5, text = item[1]},
+        U.rect(navW * 0.2, TOP - px(4), navW * 0.6, px(3), "accent", "Under"),
         UIElements.QuadButton(1) .. {
             InitCommand = function(self) self:halign(0):valign(0):zoomto(navW, TOP):diffusealpha(0) end,
             MouseOverCommand = function(self) self:GetParent():GetChild("Label"):diffuse(U.TEXT) end,

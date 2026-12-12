@@ -37,7 +37,7 @@ function U.text(o)
         Name = o.name,
         InitCommand = function(self)
             self:halign(o.align or 0):valign(o.valign or 0.5):xy(o.x or 0, o.y or 0):zoom(o.zoom or 0.5)
-            self:diffuse(o.color or U.TEXT)
+            if o.color == "accent" then U.paint(self, "text") else self:diffuse(o.color or U.TEXT) end
             if o.maxwidth then self:maxwidth(o.maxwidth / (o.zoom or 0.5)) end
             if o.text then self:settext(o.text) end
             if o.init then o.init(self) end
@@ -48,7 +48,10 @@ end
 function U.rect(x, y, w, h, c, name)
     return Def.Quad {
         Name = name,
-        InitCommand = function(self) self:halign(0):valign(0):xy(x, y):zoomto(w, h):diffuse(c) end,
+        InitCommand = function(self)
+            self:halign(0):valign(0):xy(x, y):zoomto(w, h)
+            if c == "accent" then U.paint(self, "fill") else self:diffuse(c) end
+        end,
     }
 end
 
@@ -61,9 +64,9 @@ function U.panel(x, y, w, h, label, name)
         U.rect(0, 0, w, h, U.SURFACE),
         Def.Quad {
             InitCommand = function(self)
-                self:halign(0):valign(0):zoomto(math.min(48 * scale, w * 0.2), 3 * scale):diffuse(U.accent())
+                self:halign(0):valign(0):zoomto(math.min(48 * scale, w * 0.2), 3 * scale)
+                U.paint(self, "fill")
             end,
-            ColorConfigUpdatedMessageCommand = function(self) self:diffuse(U.accent()) end,
         },
     }
     if label then
@@ -79,7 +82,7 @@ function U.header(title, hints)
     return Def.ActorFrame {
         Name = "CompHeader",
         U.rect(0, 0, SCREEN_WIDTH, h, U.SURFACE),
-        U.rect(0, h - 1, SCREEN_WIDTH, 1, U.LINE),
+        U.rect(0, h - 2, SCREEN_WIDTH, 2, "accent"),
         Def.Sprite {
             Texture = THEME:GetPathG("", "comp logo"),
             InitCommand = function(self) self:halign(0):valign(0.5):xy(28 * s, h / 2):zoomto(46 * s, 46 * s) end,
@@ -97,22 +100,32 @@ end
 -- screen background: base colour and the skin's snow
 function U.background()
     return Def.ActorFrame {
+        U.painter(),
         U.rect(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, U.BASE),
         COMP.snowLayer and COMP.snowLayer() or Def.Actor {},
     }
 end
 
 -- a horizontal bar with a value: fraction 0..1
-function U.bar(x, y, w, h, name)
+-- accent = true: the fill follows the theme (unless SetBar gives a colour)
+function U.bar(x, y, w, h, name, accent)
     return Def.ActorFrame {
         Name = name,
         InitCommand = function(self) self:xy(x, y) end,
         SetBarCommand = function(self, p)
-            self:GetChild("Fill"):finishtweening():smooth(0.25):zoomto(math.max(0, math.min(1, p.fraction or 0)) * w, h)
-            self:GetChild("Fill"):diffuse(p.color or U.accent())
+            local fill = self:GetChild("Fill")
+            fill:finishtweening():zoomto(math.max(0, math.min(1, p.fraction or 0)) * w, h)
+            if p.color then fill:diffuse(p.color) end
+            if self.painter then self:GetParent():playcommand("CompPaintAll") end
         end,
         U.rect(0, 0, w, h, U.SURFACE2, "Track"),
-        Def.Quad {Name = "Fill", InitCommand = function(self) self:halign(0):valign(0):zoomto(0, h):diffuse(U.accent()) end},
+        Def.Quad {
+            Name = "Fill",
+            InitCommand = function(self)
+                self:halign(0):valign(0):zoomto(0, h)
+                if accent then U.paint(self, "fill") else self:diffuse(U.accent()) end
+            end,
+        },
     }
 end
 

@@ -40,7 +40,7 @@ local leftW = W * 0.36
 local h1 = px(330)
 t[#t + 1] = U.panel(pad, y1, leftW, h1, "Score")
 local grade = pss:GetWifeGrade()
-t[#t + 1] = U.text {x = pad + px(24), y = y1 + px(112), zoom = z(84), large = true, color = U.accent(),
+t[#t + 1] = U.text {x = pad + px(24), y = y1 + px(112), zoom = z(84), large = true, color = "accent",
     text = getGradeStrings and getGradeStrings(grade) or ""}
 t[#t + 1] = U.text {x = pad + leftW - px(24), y = y1 + px(108), zoom = z(56), large = true, color = U.TEXT, align = 1, maxwidth = leftW * 0.62,
     text = string.format("%.2f%%", math.floor(wife * 10000) / 100)}

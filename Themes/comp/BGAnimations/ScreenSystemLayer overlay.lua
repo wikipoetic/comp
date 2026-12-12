@@ -34,6 +34,7 @@ t[#t + 1] = Def.ActorFrame {
         self:SetUpdateFunction(function(_, delta)
             -- finished chart dans come in every frame (cheap when none)
             if COMP.dans ~= nil and COMP.dans.poll ~= nil then COMP.dans.poll() end
+            if COMP.discord ~= nil and COMP.discord.tick ~= nil then COMP.discord.tick() end
             warmAcc = warmAcc + delta
             if warmAcc < 0.3 then return end
             warmAcc = 0
@@ -65,6 +66,11 @@ t[#t + 1] = Def.ActorFrame {
     -- a new play may be on a chart that isn't rated yet
     ScreenChangedMessageCommand = function(self)
         if COMP.dans ~= nil then COMP.dans.resetWarmup() end
+        local top = SCREENMAN:GetTopScreen()
+        if COMP.discord and top and top:GetName() ~= "ScreenCompDiscord" and COMP.discord.previewContext then
+            COMP.discord.previewContext = nil
+            COMP.discord.refreshSoon()
+        end
     end,
 }
 

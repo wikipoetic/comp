@@ -26,21 +26,30 @@ INTER = REPO / "tools" / "fonts" / "inter"
 REBIRTH = REPO / "Themes" / "Rebirth" / "Fonts"
 OUT = REPO / "Themes" / "comp" / "Fonts"
 
-# comp font name, Inter face, size at 1x, Rebirth font to take pages from,
-# stroke pages, Rebirth sections to copy unchanged
-FONTS = [
-    ("_comp inter 24px", "Inter-Medium.ttf", 20, "_theFont 24px", True, ["symbol2", "symbol3"]),
-    ("_comp inter 48px", "Inter-Medium.ttf", 38, "_theFont 48px", True, ["symbol2", "symbol3"]),
-    ("_comp inter menu 48px", "Inter-Medium.ttf", 46, "_open sans 48px", False, []),
-    ("_comp inter menu bold 48px", "Inter-SemiBold.ttf", 49, "_open sans Bold 48px", False, []),
+# font families comp offers (Options > comp Appearance > Font). Each has a
+# regular face for text and a heavier one for Menu Bold; variable fonts
+# take a weight. Sizes are matched to Rebirth's letter widths per slot.
+FAMILIES = [
+    {"key": "inter", "name": "Inter", "dir": "inter", "regular": ("Inter-Medium.ttf", None), "bold": ("Inter-SemiBold.ttf", None)},
+    {"key": "manrope", "name": "Manrope (clean)", "dir": "manrope", "regular": ("Manrope[wght].ttf", 500), "bold": ("Manrope[wght].ttf", 700)},
+    {"key": "montserrat", "name": "Montserrat (bold)", "dir": "montserrat", "regular": ("Montserrat[wght].ttf", 700), "bold": ("Montserrat[wght].ttf", 800)},
+    {"key": "jakarta", "name": "Plus Jakarta Sans (bold, clean)", "dir": "plusjakartasans", "regular": ("PlusJakartaSans[wght].ttf", 600), "bold": ("PlusJakartaSans[wght].ttf", 800)},
 ]
 
-# font-name redirects (the names the themes ask for)
+# slots: font file suffix, face, Rebirth font to match, stroke pages, copied sections
+SLOTS = [
+    ("24px", "regular", "_theFont 24px", True, ["symbol2", "symbol3"]),
+    ("48px", "regular", "_theFont 48px", True, ["symbol2", "symbol3"]),
+    ("menu 48px", "regular", "_open sans 48px", False, []),
+    ("menu bold 48px", "bold", "_open sans Bold 48px", False, []),
+]
+
+# font-name redirects (the names the themes ask for) -> slot suffix
 REDIRECTS = {
-    "Common Normal": "_comp inter 24px",
-    "Common Large": "_comp inter 48px",
-    "Menu Normal": "_comp inter menu 48px",
-    "Menu Bold": "_comp inter menu bold 48px",
+    "Common Normal": "24px",
+    "Common Large": "48px",
+    "Menu Normal": "menu 48px",
+    "Menu Bold": "menu bold 48px",
 }
 
 PAGES = [("main", 15, 15), ("alt", 10, 10)]
@@ -69,8 +78,31 @@ def page_chars(lines):
     return [rows[k] for k in sorted(rows)]
 
 
-def render_font(name, face, size, source, stroke, copy_sections):
-    font = ImageFont.truetype(str(INTER / face), size * 2)
+def load_face(family, face, px):
+    file, weight = family[face]
+    font = ImageFont.truetype(str(REPO / "tools" / "fonts" / family["dir"] / file), px)
+    if weight is not None:
+        font.set_variation_by_axes([weight])
+    return font
+
+
+def matched_size(family, face, source):
+    """the size whose lowercase letters are as wide as Rebirth's font's"""
+    sections = read_sections(REBIRTH / f"{source}.ini")
+    chars = "".join(page_chars(sections["main"]))
+    widths = {}
+    for line in sections["main"]:
+        m = re.match(r"^(\d+)=(\d+)$", line)
+        if m:
+            widths[int(m.group(1))] = int(m.group(2))
+    target = sum(widths[chars.index(c)] for c in "abcdefghijklmnopqrstuvwxyz") / 26
+    f = load_face(family, face, 100)
+    adv = sum(f.getlength(c) for c in "abcdefghijklmnopqrstuvwxyz") / 26 / 100
+    return max(8, round(target / adv * 0.97))
+
+
+def render_font(name, family, face, size, source, stroke, copy_sections):
+    font = load_face(family, face, size * 2)
     ascent, descent = font.getmetrics()
     sections = read_sections(REBIRTH / f"{source}.ini")
     common = "\n".join(sections["common"])
@@ -134,18 +166,23 @@ def render_font(name, face, size, source, stroke, copy_sections):
         for png in REBIRTH.glob(f"{source} [{section}*"):
             shutil.copyfile(png, OUT / png.name.replace(source, name, 1))
     (OUT / f"{name}.ini").write_text("\n".join(ini).rstrip("\n") + "\n", encoding="utf-8")
-    print(f"{name}: Inter {face} {size}px, cell {cell_w}x{cell_h} (2x)")
+    print(f"{name}: {family['name']} {face} {size}px, cell {cell_w}x{cell_h} (2x)")
 
 
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
-    for old in OUT.glob("_comp inter*"):
+    for old in OUT.glob("_comp *"):
         old.unlink()
-    for args in FONTS:
-        render_font(*args)
-    for alias, target in REDIRECTS.items():
-        (OUT / f"{alias}.redir").write_text(target, encoding="utf-8")
-    shutil.copyfile(INTER / "LICENSE.txt", OUT / "Inter-OFL.txt")
+    for family in FAMILIES:
+        for suffix, face, source, stroke, copies in SLOTS:
+            size = matched_size(family, face, source)
+            render_font(f"_comp {family['key']} {suffix}", family, face, size, source, stroke, copies)
+        shutil.copyfile(REPO / "tools" / "fonts" / family["dir"] / ("LICENSE.txt" if family["key"] == "inter" else "OFL.txt"),
+                        OUT / f"{family['name'].split(' ')[0]}-OFL.txt")
+    # the default family; comp rewrites these when the player picks another
+    for alias, suffix in REDIRECTS.items():
+        (OUT / f"{alias}.redir").write_text(f"_comp inter {suffix}", encoding="utf-8")
+    old = OUT / "Inter-OFL.txt"
 
 
 if __name__ == "__main__":

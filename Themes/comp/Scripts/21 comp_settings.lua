@@ -227,7 +227,25 @@ local function accentOptions()
         COMP.setSkin(COMP.SKIN_ORDER[index])
     end
     local function onOff(value) return value and "On" or "Off" end
+    local function cycleFont(dir)
+        local i = COMP.fonts.current()
+        COMP.fonts.set((i - 1 + dir) % #COMP.fonts.FAMILIES + 1)
+    end
     return {
+        {
+            Name = "Font",
+            DisplayName = "Font",
+            Type = "SingleChoice",
+            Explanation = "The font for every comp screen: Inter, Manrope (clean), Montserrat (bold) or Plus Jakarta Sans (bold and clean). The screen reloads to switch.",
+            Directions = {
+                Left = function() cycleFont(-1) end,
+                Right = function() cycleFont(1) end,
+            },
+            ChoiceIndexGetter = function()
+                local _, f = COMP.fonts.current()
+                return f.name
+            end,
+        },
         {
             Name = "Skin",
             DisplayName = "Skin",
@@ -354,6 +372,13 @@ end
 
 local function extraOptions()
     return {
+        {
+            Name = "Theme",
+            DisplayName = "Theme",
+            Type = "Button",
+            Explanation = "Pick a theme or make your own: up to four colours, still or moving gradients, with a colour picker.",
+            Choices = {{Name = "Edit", ChosenFunction = function() openScreen("ScreenCompTheme") end}},
+        },
         {
             Name = "Discord Rich Presence",
             DisplayName = "Discord Rich Presence",

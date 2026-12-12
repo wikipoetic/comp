@@ -20,6 +20,7 @@ local function ctx() return DC.CONTEXTS[state.context].id end
 
 -- the rows of the list
 local rows = {}
+rows[#rows + 1] = {kind = "preset", label = "Preset"}
 rows[#rows + 1] = {kind = "context", label = "Showing"}
 rows[#rows + 1] = {kind = "template", line = "details", label = "Line 1"}
 rows[#rows + 1] = {kind = "template", line = "state", label = "Line 2"}
@@ -31,6 +32,10 @@ end
 rows[#rows + 1] = {kind = "reset", label = "Reset to defaults"}
 
 local function rowValue(r)
+    if r.kind == "preset" then
+        local n = DC.presetName()
+        return "< " .. (n ~= "" and n or "Custom") .. " >"
+    end
     if r.kind == "context" then return "< " .. DC.CONTEXTS[state.context].name .. " >" end
     if r.kind == "template" then return DC.template(ctx(), r.line) end
     if r.kind == "large" then return DC.largeTextTemplate() end
@@ -65,7 +70,12 @@ end
 
 local function activate(i)
     local r = rows[i]
-    if r.kind == "context" then
+    if r.kind == "preset" then
+        local cur = 0
+        for k, p in ipairs(DC.PRESETS) do if p.name == DC.presetName() then cur = k end end
+        DC.applyPreset(cur % #DC.PRESETS + 1)
+        return
+    elseif r.kind == "context" then
         state.context = state.context % #DC.CONTEXTS + 1
     elseif r.kind == "template" then
         prompt(string.format("%s (%s). Leave empty to show nothing.\n%s", r.label, DC.CONTEXTS[state.context].name, tokenHelp),
@@ -126,6 +136,17 @@ local t = Def.ActorFrame {
     end,
     CompDiscordChangedMessageCommand = function(self)
         self:playcommand("Refresh")
+    end,
+    RefreshCommand = function(self)
+        -- Discord shows the situation on screen while editing
+        if DC.previewContext ~= ctx() then
+            DC.previewContext = ctx()
+            DC.refreshSoon()
+        end
+    end,
+    OffCommand = function(self)
+        DC.previewContext = nil
+        DC.refreshSoon()
     end,
 }
 
@@ -274,7 +295,7 @@ t[#t + 1] = LoadFont("Common Normal") .. {
     InitCommand = function(self)
         self:halign(0):valign(0):xy(cardX, cardY + cardH + pad * 0.6)
         self:zoom(smallZoom):wrapwidthpixels(cardW / smallZoom):diffuse(color("#9a9aa2"))
-        self:settext("The preview uses the chart selected in song select (or an example).\nChanges go to Discord right away. Turn the whole thing off with EnableDiscord=0 in Preferences.ini.")
+        self:settext("The preview uses the chart selected in song select (or an example). While you are on this screen Discord shows the situation picked above, so you can see your changes there right away. Turn it all off with EnableDiscord=0 in Preferences.ini.")
     end,
 }
 

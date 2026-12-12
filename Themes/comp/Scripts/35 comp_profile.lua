@@ -233,17 +233,9 @@ end
 
 -- ---------------------------------------------------------------- actors
 
--- a hexagon badge: tier colour, a dark inner face and the tier label
+-- a badge: a tinted medal with the tier label; locked ones are outlines
 function P.badgeActor(size, name)
-    local r = size / 2
-    local function hex(radius, c)
-        local verts = {{{0, 0, 0}, c}}
-        for i = 0, 6 do
-            local a = math.rad(60 * i - 90)
-            verts[#verts + 1] = {{math.cos(a) * radius, math.sin(a) * radius, 0}, c}
-        end
-        return verts
-    end
+    local G = "/" .. THEME:GetCurrentThemeDirectory() .. "Graphics/"
     return Def.ActorFrame {
         Name = name or "Badge",
         SetBadgeCommand = function(self, params)
@@ -251,35 +243,35 @@ function P.badgeActor(size, name)
             if a == nil then self:visible(false) return end
             self:visible(true)
             local c = P.tierColor(a)
-            local locked = not a.unlocked
-            self:GetChild("Rim"):SetVertices(hex(r, locked and color("#2a2a2e") or c))
-            self:GetChild("Face"):SetVertices(hex(r * 0.8, color("#101012")))
-            self:GetChild("Shine"):SetVertices(hex(r * 0.8, locked and color("#00000000") or {c[1], c[2], c[3], 0.18}))
+            local medal = self:GetChild("Medal")
+            local outline = self:GetChild("Outline")
             local txt = self:GetChild("Label")
-            txt:settext(a.label):diffuse(locked and color("#55555c") or c)
-            txt:zoom(r / 30):maxwidth(r * 1.25 / (r / 30))
+            medal:visible(a.unlocked):diffuse(c)
+            outline:visible(not a.unlocked):diffuse(color("#3a3a40"))
+            txt:settext(a.label)
+            txt:diffuse(a.unlocked and color("#141416") or color("#5a5a62"))
+            local zoom = size / 90
+            txt:zoom(zoom):maxwidth(size * 0.6 / zoom)
         end,
-        Def.ActorMultiVertex {Name = "Rim", InitCommand = function(self) self:SetDrawState {Mode = "DrawMode_Fan"} end},
-        Def.ActorMultiVertex {Name = "Face", InitCommand = function(self) self:SetDrawState {Mode = "DrawMode_Fan"} end},
-        Def.ActorMultiVertex {Name = "Shine", InitCommand = function(self) self:SetDrawState {Mode = "DrawMode_Fan"} end},
-        LoadFont("Common Large") .. {Name = "Label"},
+        Def.Sprite {Name = "Medal", Texture = G .. "comp badge.png", InitCommand = function(self) self:zoomto(size, size) end},
+        Def.Sprite {Name = "Outline", Texture = G .. "comp badge locked.png", InitCommand = function(self) self:zoomto(size, size) end},
+        LoadFont("Common Large") .. {Name = "Label", InitCommand = function(self) self:y(size * 0.02) end},
     }
 end
 
--- The profile card: avatar, name, rating, dan badge, a stats line and
--- the featured badges. w x h, anchored at its top left.
+-- The profile card: avatar, name and rating, the dan badge large, a stats
+-- line and the featured badges. w x h, anchored at its top left.
 function P.cardActor(w, h, opts)
     opts = opts or {}
-    local pad = h * 0.08
-    local av = h - pad * 2
-    local badgeCount = opts.badges or 5
-    local badgeSize = math.min(h * 0.3, (w - av - pad * 3) / (badgeCount + 0.5))
-    if h / COMP.ui.S < 140 then badgeSize = h * 0.32 end
-    local textX = pad * 2 + av
-    local accent = COMP.getAccentColor()
     local U = COMP.ui
     local hp = h / U.S -- height in 1080p pixels, for text sizes
     local small = hp < 140
+    local pad = h * 0.09
+    local av = h - pad * 2
+    local badgeCount = opts.badges or 5
+    local badgeSize = small and h * 0.42 or math.min(h * 0.34, (w * 0.45) / badgeCount)
+    local textX = pad * 2 + av
+    local danH = small and h * 0.46 or h * 0.42
     local card = Def.ActorFrame {
         Name = opts.name or "ProfileCard",
         InitCommand = function(self) self:playcommand("Refresh") end,
@@ -290,20 +282,21 @@ function P.cardActor(w, h, opts)
             if profile == nil then return end
             P.evaluate()
             local e = P.lastEstimate or {}
-            self:GetChild("Name"):settext(profile:GetDisplayName())
+            local name = profile:GetDisplayName()
+            self:GetChild("Name"):settext(name ~= "" and name or "Player")
             self:GetChild("Rating"):settextf("%.2f", profile:GetPlayerRating())
             local dan = self:GetChild("Dan")
-            local danText = self:GetChild("DanText")
             if e.dan then
                 dan:visible(true):Load(COMP.dans.badgePath(e.dan, e.family))
-                dan:zoom(h * 0.3 / dan:GetHeight())
-                danText:settext(COMP.dans.name(e.dan, e.family) .. " dan")
+                dan:zoom(danH / dan:GetHeight())
+                self:GetChild("DanText"):settext(COMP.dans.name(e.dan, e.family) .. " dan")
+                self:GetChild("DanText"):x(textX + dan:GetZoomedWidth() + pad * 0.6)
             else
                 dan:visible(false)
-                danText:settext("no dan yet")
+                self:GetChild("DanText"):settext("no dan yet"):x(textX)
             end
             local v = P.cache.values
-            self:GetChild("Line"):settextf("%s plays   %s notes   %s", fmtCount(v.plays), fmtCount(v.notes),
+            self:GetChild("Line"):settextf("%s plays   ·   %s notes   ·   %s", fmtCount(v.plays), fmtCount(v.notes),
                 COMP.stats and COMP.stats.formatDuration(v.hours * 3600) or "")
             local featured = P.featured(badgeCount)
             for i = 1, badgeCount do
@@ -313,56 +306,23 @@ function P.cardActor(w, h, opts)
             avatar:Load(getAvatarPath())
             avatar:zoomto(av, av)
         end,
-        Def.Quad {
-            InitCommand = function(self)
-                self:halign(0):valign(0):zoomto(w, h):diffuse(color("#141416"))
-            end,
-        },
-        Def.Quad {
-            InitCommand = function(self)
-                self:halign(0):valign(0):zoomto(3, h):diffuse(accent)
-            end,
-        },
-        Def.Sprite {
-            Name = "Avatar",
-            InitCommand = function(self) self:halign(0):valign(0):xy(pad, pad) end,
-        },
-        LoadFont("Common Large") .. {
-            Name = "Name",
-            InitCommand = function(self)
-                self:halign(0):valign(0):xy(textX, pad):zoom(U.z(hp * 0.15)):diffuse(color("#f0f0f2"))
-                self:maxwidth((w - textX - pad - U.px(hp * 0.7)) / self:GetZoom())
-            end,
-        },
-        LoadFont("Common Large") .. {
-            Name = "Rating",
-            InitCommand = function(self)
-                self:halign(1):valign(0):xy(w - pad, pad):zoom(U.z(hp * 0.15)):diffuse(accent)
-            end,
-        },
-        Def.Sprite {
-            Name = "Dan",
-            InitCommand = function(self) self:halign(0):valign(0.5):xy(textX, h * 0.55) end,
-        },
-        LoadFont("Common Normal") .. {
-            Name = "DanText",
-            InitCommand = function(self)
-                self:halign(0):valign(0.5):xy(textX + h * 0.42, h * 0.55):zoom(U.z(hp * 0.11)):diffuse(color("#e6e6e8"))
-            end,
-        },
-        LoadFont("Common Normal") .. {
-            Name = "Line",
-            InitCommand = function(self)
-                self:halign(0):valign(1):xy(textX, h - pad):zoom(U.z(hp * 0.085)):diffuse(color("#9a9aa2"))
-                self:visible(not small)
-                self:maxwidth((w - textX - pad - badgeCount * badgeSize * 1.1) / self:GetZoom())
-            end,
-        },
+        U.rect(0, 0, w, h, U.SURFACE),
+        U.rect(0, 0, U.px(3), h, "accent"),
+        Def.Sprite {Name = "Avatar", InitCommand = function(self) self:halign(0):valign(0):xy(pad, pad) end},
+        U.text {name = "Name", x = textX, y = pad + U.px(hp * 0.09), zoom = U.z(hp * (small and 0.2 or 0.15)), color = U.TEXT,
+            maxwidth = w - textX - pad - U.px(hp * 0.8)},
+        U.text {name = "Rating", x = w - pad, y = pad + U.px(hp * 0.09), zoom = U.z(hp * (small and 0.2 or 0.15)), color = "accent", align = 1},
+        Def.Sprite {Name = "Dan", InitCommand = function(self) self:halign(0):valign(0.5):xy(textX, h * (small and 0.68 or 0.52)) end},
+        U.text {name = "DanText", x = textX, y = h * (small and 0.68 or 0.52), zoom = U.z(hp * (small and 0.17 or 0.13)), color = U.TEXT},
+        U.text {name = "Line", x = textX, y = h - pad - U.px(hp * 0.05), zoom = U.z(hp * 0.085), color = U.DIM,
+            init = function(self) self:visible(not small) end,
+            maxwidth = w - textX - pad - badgeCount * badgeSize * 1.05},
     }
     for i = 1, badgeCount do
         card[#card + 1] = P.badgeActor(badgeSize, "B" .. i) .. {
             InitCommand = function(self)
-                self:xy(w - pad - badgeSize * 0.5 - (badgeCount - i) * badgeSize * 1.08, h - pad - badgeSize * 0.5)
+                local y = small and (h * 0.68) or (h - pad - badgeSize * 0.5)
+                self:xy(w - pad - badgeSize * 0.5 - (badgeCount - i) * badgeSize * 1.04, y)
             end,
         }
     end

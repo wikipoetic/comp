@@ -1652,7 +1652,7 @@ GameState::DiscordChartLine() const
 }
 
 void
-GameState::updateDiscordPresenceMenu()
+GameState::updateDiscordPresenceMenu(const std::string& contextOverride)
 {
 #ifdef SUPPORT_DISCORD_SDK
 	Locator::getLogger()->info("Updating Discord Rich Presence (Menu)");
@@ -1689,10 +1689,14 @@ GameState::updateDiscordPresenceMenu()
 		menuContext = "select";
 	} else if (screenName.find("Options") != std::string::npos) {
 		menuDetails = "In the options";
-	} else if (screenName.find("Evaluation") != std::string::npos) {
+	} else if (screenName.find("Evaluation") != std::string::npos &&
+			   contextOverride.empty()) {
 		// the results screen sends its own presence
 		return;
 	}
+	// comp: the presence editor previews any situation
+	if (!contextOverride.empty())
+		menuContext = contextOverride;
 
 	if ((setLargeImageTxt && largeImageTextCpy.size() > 128) ||
 		!setLargeImageTxt) {
@@ -2259,7 +2263,7 @@ class LunaGameState : public Luna<GameState>
 	// comp: re-send the menu presence (after the player edits its templates)
 	static int RefreshDiscordPresence(T* p, lua_State* L)
 	{
-		p->updateDiscordPresenceMenu();
+		p->updateDiscordPresenceMenu(lua_isstring(L, 1) ? SArg(1) : "");
 		COMMON_RETURN_SELF;
 	}
 	LunaGameState()

@@ -229,6 +229,10 @@ compConfig = create_setting("compConfig", "compConfig.lua", {
     Skin = "Default", -- see 07 comp_skin.lua
     SnowInGameplay = false,
     ChristmasInDecember = false,
+    -- font family (see 38 comp_fonts.lua)
+    Font = "inter",
+    -- theme: accent colours and animation (see 37 comp_theme.lua)
+    Theme = {Colors = "#F4B6C8", Mode = "solid", Speed = 1, Preset = "Sakura"},
     -- Discord Rich Presence (see 32 comp_discord.lua); every key must be here
     Discord = {
         gameplay = {details = "{title} - {artist}", state = "{rate} · {msd} MSD · {chartdan} · {skill}"},
@@ -245,6 +249,7 @@ compConfig = create_setting("compConfig", "compConfig.lua", {
         ShowRating = true,
         ShowScore = true,
         Timer = true,
+        Preset = "Default",
     },
 }, -1)
 compConfig:load()

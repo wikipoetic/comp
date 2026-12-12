@@ -67,6 +67,7 @@ every change comp makes.
 | Font | Licence | Notes |
 | --- | --- | --- |
 | **Inter** 4.1 (comp's Common and Menu fonts) | SIL Open Font Licence 1.1 | `tools/fonts/inter` (Medium and SemiBold TTFs and licence); bitmap pages made by `tools/fonts/make-comp-fonts.py` into `Themes/comp/Fonts` (licence copy `Inter-OFL.txt`) |
+| Manrope, Montserrat, Plus Jakarta Sans (comp's optional fonts) | SIL Open Font Licence 1.1 | `tools/fonts/<family>` (variable TTFs from github.com/google/fonts and their `OFL.txt`); bitmap pages in `Themes/comp/Fonts` |
 | Open Sans (Rebirth's menu fonts, still shipped with Rebirth) | Apache 2.0 / OFL | from Etterna's Rebirth theme |
 | Darker Grotesque (Rebirth's common fonts) | SIL Open Font Licence 1.1 | from Etterna's Rebirth theme; comp's fonts reuse Rebirth's symbol pages, combined with other glyph sets as described in `Themes/Rebirth/Fonts/FONTNOTES.txt` |
 | Roboto | Apache 2.0 | `Data/Roboto-Light.ttf` |

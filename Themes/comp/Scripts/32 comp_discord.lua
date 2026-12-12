@@ -64,14 +64,33 @@ function DC.customText()
     return settings().CustomText or ""
 end
 
+-- the situation the editor is showing (its preview goes to Discord too)
+DC.previewContext = nil
+
+-- send the presence again, at most every half second (Discord itself
+-- drops updates that come too fast)
+local due = nil
+function DC.refreshSoon()
+    due = GetTimeSinceStart() + 0.5
+end
+
+-- called every frame by the system layer
+function DC.tick()
+    if due and GetTimeSinceStart() >= due then
+        due = nil
+        if GAMESTATE.RefreshDiscordPresence then GAMESTATE:RefreshDiscordPresence(DC.previewContext or "") end
+    end
+end
+
 local function save()
     compConfig:set_dirty()
     compConfig:save()
     MESSAGEMAN:Broadcast("CompDiscordChanged")
-    if GAMESTATE.RefreshDiscordPresence then GAMESTATE:RefreshDiscordPresence() end
+    DC.refreshSoon()
 end
 
 function DC.setTemplate(context, line, text)
+    compConfig:get_data().Discord.Preset = ""
     local s = settings()
     if context == "largeText" then
         s.largeText = text
@@ -83,13 +102,61 @@ function DC.setTemplate(context, line, text)
 end
 
 function DC.setSwitch(key, on)
+    compConfig:get_data().Discord.Preset = ""
     settings()[key] = on and true or false
     save()
 end
 
 function DC.setCustomText(text)
+    compConfig:get_data().Discord.Preset = ""
     settings().CustomText = text
     save()
+end
+
+-- ready-made setups; picking one replaces the templates and switches
+local SEP = " \194\183 "
+DC.PRESETS = {
+    {name = "Default", t = {}},
+    {name = "Full stats", t = {
+        gameplay = {details = "{song}", state = "{rate}" .. SEP .. "{msd} MSD" .. SEP .. "{chartdan}" .. SEP .. "{skill}"},
+        results = {details = "{wife} on {title}", state = "{rate}" .. SEP .. "{msd} MSD" .. SEP .. "{chartdan}"},
+        select = {details = "Picking: {song}", state = "{msd} MSD" .. SEP .. "{chartdan}"},
+        menu = {details = "In the menus", state = "{dan}" .. SEP .. "{rating}"},
+        largeText = "{name}" .. SEP .. "{rating}" .. SEP .. "{dan}"}},
+    {name = "Minimal", t = {
+        gameplay = {details = "{title}", state = "{rate}"},
+        results = {details = "{title}", state = "{wife}"},
+        select = {details = "Choosing a song", state = ""},
+        menu = {details = "In the menus", state = ""},
+        largeText = "comp"}},
+    {name = "Dan grinder", t = {
+        gameplay = {details = "{chartdan} chart" .. SEP .. "{rate}", state = "Me: {dan}" .. SEP .. "{rating}"},
+        results = {details = "{wife} on a {chartdan} chart", state = "Me: {dan}"},
+        select = {details = "Hunting {chartdan} charts", state = "Me: {dan}"},
+        menu = {details = "Dan {dan}", state = "{rating} rating"},
+        largeText = "{name}" .. SEP .. "{dan}"}},
+    {name = "Private", t = {
+        gameplay = {details = "Playing a {keys} chart", state = "{rate}"},
+        results = {details = "Looking at results", state = ""},
+        select = {details = "Choosing a song", state = ""},
+        menu = {details = "In the menus", state = ""},
+        largeText = "comp"}},
+}
+
+function DC.applyPreset(index)
+    local preset = DC.PRESETS[index]
+    if preset == nil then return end
+    local d = DeepCopy(compConfig.default.Discord)
+    local keep = compConfig:get_data().Discord.CustomText
+    for k, v in pairs(preset.t) do d[k] = DeepCopy(v) end
+    d.CustomText = keep or ""
+    d.Preset = preset.name
+    compConfig:get_data().Discord = d
+    save()
+end
+
+function DC.presetName()
+    return compConfig:get_data().Discord.Preset or ""
 end
 
 function DC.reset()

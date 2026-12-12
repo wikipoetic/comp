@@ -330,7 +330,7 @@ class GameState
 							   const uint64_t endTime,
 							   const std::string& context = "gameplay",
 							   float wife = -100.F);
-	void updateDiscordPresenceMenu();
+	void updateDiscordPresenceMenu(const std::string& contextOverride = "");
 	// "<prefix>Title - Artist"
 	std::string DiscordSongLine(const std::string& prefix = "") const;
 	// "<rate> · <MSD> MSD · <top skillset>" for the current chart
