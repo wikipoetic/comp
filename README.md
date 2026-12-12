@@ -1,85 +1,99 @@
 <p align="center">
-    <img src="Docs/images/etterna-logo-dark.svg" width=250px>
+    <img src="Docs/comp/assets/comp_logo_c_512.png" width=160px>
 </p>
 
-<p align=center>
-    <a href="https://github.com/etternagame/etterna/actions"><img src="https://github.com/etternagame/etterna/workflows/Etterna%20CI/badge.svg"/></a>
-    <a href="https://scan.coverity.com/projects/etternagame-etterna"><img src="https://img.shields.io/coverity/scan/12978.svg"/></a>
-    <a href="https://github.com/etternagame/etterna/releases"><img src="https://img.shields.io/github/downloads/etternagame/etterna/total.svg?label=total%20downloads"/></a>
-    <a href="https://github.com/etternagame/etterna/releases"><img src="https://img.shields.io/github/downloads/etternagame/etterna/latest/total.svg?label=latest%20downloads"/></a>
-    <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg?label=license"/></a>
-</p>
+# comp
 
-<p align="center">
-    <a href="https://discord.gg/etternaonline"><img src="https://img.shields.io/discord/339597420239519755.svg?color=7289DA&label=Etterna%20Community&logo=Discord"/></a>
-    <a href="https://discord.gg/ZqpUjsJ"><img src="https://img.shields.io/discord/261758887152058368.svg?color=7289DA&label=Etterna%20Dev%20Group&logo=Discord"/></a>
-</p>
+comp is an offline fork of [Etterna](https://github.com/etternagame/etterna)
+(v0.75.1) for 4K keyboard players. It keeps Etterna's gameplay, scoring
+(Wife3) and difficulty calculator (MinaCalc), and adds:
 
-Etterna is a cross-platform rhythm game similar to [Dance Dance Revolution](https://en.wikipedia.org/wiki/Dance_Dance_Revolution). It started as a fork of [StepMania 5](https://github.com/stepmania/stepmania) (v5.0.12), with a focus on keyboard players. Over time, Etterna evolved into its own game, with in-game multiplayer, the online scoreboard [Etterna Online](https://etternaonline.com/), and a community of over 4,000 players.
+- **Stats**: rating over time (overall and every skillset, by day, week or
+  month), sessions, accuracy and timing per column. Exports to CSV, JSON and
+  a self-contained HTML report.
+- **Dan estimate**: an osu!mania 4K Reform dan estimate built from your
+  Etterna scores (jack, tech, speed and stamina tiles). It's an estimate only.
+- **A new look**: matte black, one accent colour you pick (pastel pink by
+  default), and a Christmas skin with snow.
+- **Playfield presets**: save, switch, export and import your whole
+  playfield layout (positions are stored as screen fractions, so they work at
+  any resolution).
+- **Responsive**: 4:3 to 32:9, and a resizable window that lays the menus out
+  again when you drag its edge.
+- **Discord Rich Presence** with the chart, rate, MSD and skillset.
 
-## Table of Contents
+comp is fully offline: no accounts, no online leaderboards, no multiplayer,
+no uploads. Pack and chart downloads still work.
 
-- [Installing](#Installing)
-  - [Windows and macOS](#Windows-and-macOS)
-  - [Linux](#Linux)
-- [Building](#Building)
-- [Documentation](#Documentation)
-- [Bug Reporting](#Bug-Reporting)
-- [Contributing](#Contributing)
-- [License](#License)
-- [Special Thanks](#Special-Thanks)
+## Install
 
-## Installing
+1. Download `comp-<version>-win64.zip` from the
+   [releases](https://github.com/wikipoetic/comp/releases) and unzip it
+   anywhere, for example `C:\Games\comp`.
+2. Run `Program\comp.exe`. On the first launch you name your profile.
 
-### Windows, macOS, and Linux
+**Using your Etterna songs and noteskins:** comp can share your Etterna
+song folder instead of copying it, and copy your custom noteskins:
 
-Head to the [GitHub Releases](https://github.com/etternagame/etterna/releases) page, and download the relevant file for your operating system.
+```powershell
+.\tools\install-comp.ps1 -Destination C:\Games\comp -EtternaPath C:\Games\Etterna
+```
 
-For Windows, run the installer, and you should be ready to go.
+The script only reads the Etterna install. It never copies Etterna profiles
+or scores.
 
-For macOS, first follow the below instructions. *After* doing them, mount the DMG and copy the Etterna folder to a location of your choice. Run the executable, and you are ready to go.
+**Bringing an Etterna playfield layout over:**
 
-For Linux, there should be no extra steps. If it does not work, try to follow the build instructions to install the necessary dependencies.
+```powershell
+.\tools\import-etterna-layout.ps1 -EtternaProfile <profile id> -PresetName MyLayout
+```
 
-### macOS
+It turns the layout into a comp playfield preset. Login details are never
+copied.
 
-This macOS binary is not signed, so before it can be installed it must be de-quarantined by executing this command in the same directory (likely your downloads folder) as the Etterna dmg.
+## Using comp
 
-`xattr -d com.apple.quarantine ./Etterna*.dmg`
+| Where | What |
+| --- | --- |
+| Song select, stats icon or **Ctrl+6** | Stats page. Left/Right: day/week/month. Up/Down: skillset. **1** CSV, **2** JSON, **3** HTML report (saved to `Save/comp_exports`). |
+| Song select, settings icon, **Presets** page | Playfield presets, accent colour, skin (Default/Christmas), snow in gameplay, auto Christmas in December. |
+| Results screen, bottom strip | Rating change, the skillset that moved most, your best on this chart and rate, dan change. |
+
+Your stats live in `Save/LocalProfiles/<profile>/comp_stats.db` (SQLite).
+Scores you already have are added to it the first time you open the stats
+page.
+
+### How the dan estimate works
+
+Each 4K clear gets credit: the chart's dan, adjusted by your accuracy
+against a Wife3 bar of 94.1% (92.2% below 1st dan), which is mania-tracker's
+96% osu! bar converted to Wife3 J4. Only your best attempt per chart counts.
+Clears are filed into jack, tech, speed or stamina by the chart's strongest
+skillset, each tile averages its best 20 (it needs at least 4), and the
+estimate is the mean of the tiles. See [Docs/comp/SPEC.md](Docs/comp/SPEC.md) §7.
+
+Chart dans currently come from MinaCalc MSD through a provisional
+calibration; mania-tracker's own chart estimator will replace it.
 
 ## Building
 
-All details related to building are in the [Building.md](Docs/Building.md) file. Since Etterna is cross-platform, you should be able to build on any recent version of Windows, macOS, or Linux.
+Like Etterna: Windows, Visual Studio 2022 or newer with C++, CMake, the
+DirectX SDK and OpenSSL. See [Docs/Building.md](Docs/Building.md).
 
-## Documentation
+```powershell
+cmake -S . -B build -G "Visual Studio 18 2026" -A x64 -DWITH_CRASHPAD=OFF
+cmake --build build --config Release --target Etterna
+```
 
-Etterna uses Doxygen and LuaDoc. Both still need a lot of work before being having decent coverage, though we still have them hosted at the following links.  
+The game builds to `Program\comp.exe`. `tools\make-release.ps1` packs a
+release zip.
 
-Any commit to the develop branch immediately updates these documentation sites which can be found [here](https://docs.etterna.dev/).
+## Licence and credits
 
-- Latest C++ documentation: [https://docs.etterna.dev/doxygen/html/index.html](https://docs.etterna.dev/doxygen/html/index.html)
-- Latest Lua documentation: [https://docs.etterna.dev/ldoc/index.html](https://docs.etterna.dev/ldoc/index.html)
+comp is MIT licensed, like Etterna (see [LICENSE](LICENSE)). It is based on
+Etterna by the Etterna contributors, which is based on StepMania. The dan
+rules follow [mania-tracker](https://github.com/aleju03/mania-tracker) (MIT).
+Third-party code and fonts are listed in [THIRD_PARTY.md](THIRD_PARTY.md).
+Etterna's original README is in [Docs/Etterna-README.md](Docs/Etterna-README.md).
 
-## Bug Reporting
-
-We use GitHub's [issue tracker](https://github.com/etternagame/etterna/issues) for all faults found in the game. If you would like to report a bug, please click the `Issues` tab at the top of this page, and use the `Bug report` template.
-
-## Contributing
-
-If you want to contribute to the Etterna client, please read [Building](Docs/Building.md) for instructions on how to get started. We have a variety of different tasks which would help the development of this game as a whole, all of which we have listed at [Contributing.md](Docs/Contributing.md). if you are more interested in helping with the in-game multiplayer, the nodejs server, along with its documentation, is hosted [here](https://github.com/etternagame/NodeMultiEtt). You will still need the Etterna client built and running on your system.
-
-If there is something else you want to work on that we don't have listed here, feel free to join [Etterna Dev Group](https://discord.gg/ZqpUjsJ), our development discord, and let us know what you want to add. The developers and contributors there would be able to give you a hand as to where you could start doing what you want to do.  
-
-## License
-
-Etterna uses the MIT License, as is required since we are derivative of StepMania 5. See [LICENSE](LICENSE) for more details.
-
-In short, you are free to modify, sell, distribute, and sublicense this project. We ask that you include a reference to this GitHub repository in your derivative, and do not hold us liable when something breaks.
-
-Etterna uses the [MAD library](http://www.underbit.com/products/mad/) and [FFMPEG codecs](https://www.ffmpeg.org/). Those libraries, when built, use the [GPL license](http://www.gnu.org).
-
-## Special Thanks
-
-- All original SM devs/contributors
-- [Jet Brains](https://www.jetbrains.com/?from=Etterna) for giving us free licenses
-- [Coverity](https://scan.coverity.com/) for giving us free scans
+comp is not affiliated with Etterna, Etterna Online, osu! or Discord.

@@ -89,3 +89,6 @@
 !/Themes/bare-frames
 !/Themes/Rebirth
 !/Themes/comp
+
+# comp release output
+/dist
