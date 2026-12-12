@@ -93,6 +93,7 @@ $licenseFiles = @{
     "muFFT.txt" = "extern\muFFT\COPYING"
     "GLEW.txt" = "extern\glew-1.5.8\LICENSE.txt"
     "Discord-SDK.txt" = "extern\discord\License-Notices.txt"
+    "Inter-OFL.txt" = "tools\fonts\inter\LICENSE.txt"
     "mania-tracker.txt" = "extern\mania-tracker\LICENSE"
     "dan-calc-LeoBlack.txt" = "extern\mania-tracker\algorithms\dan-calc\LICENSE-LEOBLACK"
 }
