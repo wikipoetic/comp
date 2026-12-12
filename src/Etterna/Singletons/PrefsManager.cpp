@@ -185,7 +185,7 @@ PrefsManager::PrefsManager()
   , m_sAdditionalSongFolders("AdditionalSongFolders", "")
   , m_sAdditionalFolders("AdditionalFolders", "")
 
-  , m_sDefaultTheme("DefaultTheme", "Rebirth")
+  , m_sDefaultTheme("DefaultTheme", "comp")
 
   , m_sLastSeenVideoDriver("LastSeenVideoDriver", "")
   , m_sVideoRenderers("VideoRenderers", "")

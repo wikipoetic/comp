@@ -6614,6 +6614,10 @@ local function rightFrame()
             },
         },
     }
+    -- comp: the comp theme adds its own pages (playfield presets, accent colour)
+    if COMP ~= nil and COMP.extendSettings ~= nil then
+        COMP.extendSettings(optionDefs, optionPageCategoryLists, pageNames, translations, optionData)
+    end
     -- check for choice generators on any option definitions and execute them
     for categoryName, categoryDefinition in pairs(optionDefs) do
         for i, optionDef in ipairs(categoryDefinition) do

@@ -40,33 +40,7 @@ function Copy-Tree([string]$from, [string]$to) {
     if ($LASTEXITCODE -ge 8) { throw "robocopy failed ($LASTEXITCODE): $from -> $to" }
 }
 
-function Set-IniValue([string]$path, [string]$section, [string]$key, [string]$value) {
-    $lines = [System.Collections.Generic.List[string]]::new()
-    if (Test-Path $path) { $lines.AddRange([string[]](Get-Content -LiteralPath $path -Encoding UTF8)) }
-
-    $sectionStart = -1
-    for ($i = 0; $i -lt $lines.Count; $i++) {
-        if ($lines[$i].Trim() -eq "[$section]") { $sectionStart = $i; break }
-    }
-    if ($sectionStart -lt 0) {
-        $lines.Add("[$section]")
-        $lines.Add("$key=$value")
-    } else {
-        $end = $lines.Count
-        for ($i = $sectionStart + 1; $i -lt $lines.Count; $i++) {
-            if ($lines[$i].TrimStart().StartsWith("[")) { $end = $i; break }
-        }
-        $found = $false
-        for ($i = $sectionStart + 1; $i -lt $end; $i++) {
-            if ($lines[$i] -match "^\s*$([regex]::Escape($key))\s*=") {
-                $lines[$i] = "$key=$value"; $found = $true; break
-            }
-        }
-        if (-not $found) { $lines.Insert($end, "$key=$value") }
-    }
-    $utf8NoBom = New-Object System.Text.UTF8Encoding $false
-    [System.IO.File]::WriteAllLines($path, $lines, $utf8NoBom)
-}
+. (Join-Path $PSScriptRoot "lib\ini.ps1")
 
 # 1. The built game
 $exe = Join-Path $repo "Program\comp.exe"
@@ -124,6 +98,12 @@ if (-not $NoSongLink -and (Test-Path $etternaSongs)) {
     Write-Host "  songs: $etternaSongs (pack downloads go there too)"
 } elseif (-not $NoSongLink) {
     Write-Host "  $etternaSongs not found; comp uses its own Songs folder"
+}
+
+# 5. Use the comp theme (an older comp install may still have Rebirth selected)
+$theme = Get-IniValue $prefs "Options" "Theme"
+if ($null -eq $theme -or $theme -in "", "Rebirth", "_fallback") {
+    Set-IniValue $prefs "Options" "Theme" "comp"
 }
 
 Write-Host "Done. Start $programDest\comp.exe"

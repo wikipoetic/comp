@@ -1365,6 +1365,24 @@ class LunaRageFileManager : public Luna<RageFileManager>
 		p->FlushDirCache(dir);
 		return 0;
 	}
+	// comp: lets the theme delete its own files (presets, pending imports).
+	// Only files under Save/ or Presets/ can be deleted, never folders.
+	static int DeleteFile(T* p, lua_State* L)
+	{
+		std::string path = SArg(1);
+		auto norm = path;
+		while (!norm.empty() && norm.front() == '/')
+			norm.erase(0, 1);
+		const bool allowed =
+		  (BeginsWith(norm, "Save/") || BeginsWith(norm, "Presets/")) &&
+		  norm.find("..") == std::string::npos;
+		if (!allowed || p->IsADirectory(path) || !p->DoesFileExist(path)) {
+			lua_pushboolean(L, false);
+			return 1;
+		}
+		lua_pushboolean(L, p->Remove(path));
+		return 1;
+	}
 
 	LunaRageFileManager()
 	{
@@ -1373,6 +1391,7 @@ class LunaRageFileManager : public Luna<RageFileManager>
 		ADD_METHOD(GetHashForFile);
 		ADD_METHOD(GetDirListing);
 		ADD_METHOD(FlushDirCache);
+		ADD_METHOD(DeleteFile);
 	}
 };
 
