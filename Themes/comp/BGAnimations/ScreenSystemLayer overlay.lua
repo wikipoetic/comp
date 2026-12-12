@@ -25,6 +25,30 @@ t[#t + 1] = Def.Actor {
     end,
 }
 
+-- rates the profile's charts for the dan estimate in the background, one
+-- every 0.3 s, only on menu screens (never during gameplay)
+local warmAcc = 0
+t[#t + 1] = Def.ActorFrame {
+    Name = "CompDanWarmup",
+    InitCommand = function(self)
+        self:SetUpdateFunction(function(_, delta)
+            warmAcc = warmAcc + delta
+            if warmAcc < 0.3 then return end
+            warmAcc = 0
+            local top = SCREENMAN:GetTopScreen()
+            if top == nil or COMP.dans == nil then return end
+            local name = top:GetName()
+            if name ~= "ScreenSelectMusic" and name ~= "ScreenTitleMenu" and name ~= "ScreenCompStats" then return end
+            if PROFILEMAN:GetProfile(PLAYER_1) == nil then return end
+            COMP.dans.warmupStep()
+        end)
+    end,
+    -- a new play may be on a chart that isn't rated yet
+    ScreenChangedMessageCommand = function(self)
+        if COMP.dans ~= nil then COMP.dans.resetWarmup() end
+    end,
+}
+
 -- development hook: a local "_comp debug.lua" next to this file is loaded if
 -- present (never shipped; the release zip and the repo don't contain it)
 local themeDir = THEME:GetCurrentThemeDirectory()

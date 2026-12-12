@@ -65,20 +65,24 @@ page.
 
 ### How the dan estimate works
 
-Each 4K clear gets credit: the chart's dan, adjusted by your accuracy
-against a Wife3 bar of 94.1% (92.2% below 1st dan), which is mania-tracker's
-96% osu! bar converted to Wife3 J4. Only your best attempt per chart counts.
-Clears are filed into jack, tech, speed or stamina by the chart's strongest
-skillset, each tile averages its best 20 (it needs at least 4), and the
-estimate is the mean of the tiles. See [Docs/comp/SPEC.md](Docs/comp/SPEC.md) §7.
-
-Chart dans currently come from MinaCalc MSD through a provisional
-calibration; mania-tracker's own chart estimator will replace it.
+Chart dans come from [mania-tracker](https://github.com/aleju03/mania-tracker)'s
+`dan-calc` (built into `Program\comp_dan.dll`, with Etterna's MinaCalc
+running natively). Each 4K clear gets credit: the chart's dan, adjusted by
+your accuracy against mania-tracker's bar (96% osu! accuracy for rice, 97%
+for LN). comp converts your Wife3 J4 to osu! accuracy with a timing-simulation
+table (96% osu! is about 94.1% Wife3). Only your best clear per chart counts.
+Clears are filed into dan-calc's tiles (jack, tech, speed, stamina); each tile
+averages its best 20 credited clears (it needs at least 4), and the estimate
+is the mean of the tiles. Charts are rated in the background the first time
+(about 0.15 s each) and cached. See [Docs/comp/SPEC.md](Docs/comp/SPEC.md) §7.
 
 ## Building
 
 Like Etterna: Windows, Visual Studio 2022 or newer with C++, CMake, the
-DirectX SDK and OpenSSL. See [Docs/Building.md](Docs/Building.md).
+DirectX SDK and OpenSSL. See [Docs/Building.md](Docs/Building.md). For the dan
+estimate, also Rust with the MSVC toolchain
+(`rustup toolchain install stable-x86_64-pc-windows-msvc`); CMake builds
+`comp_dan.dll` when it finds `cargo`.
 
 ```powershell
 cmake -S . -B build -G "Visual Studio 18 2026" -A x64 -DWITH_CRASHPAD=OFF

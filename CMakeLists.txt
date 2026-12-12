@@ -195,6 +195,25 @@ add_subdirectory(src/Core)
 get_target_property(sources Etterna SOURCES)
 source_group(TREE ${CMAKE_SOURCE_DIR} PREFIX "Etterna" FILES ${sources})
 
+# comp: dan-calc (mania-tracker, Rust) as comp_dan.dll next to comp.exe.
+# Optional: without cargo the game builds and runs, and the dan estimate
+# reports that dan-calc is unavailable.
+if(WIN32)
+    find_program(COMP_CARGO cargo HINTS "$ENV{USERPROFILE}/.cargo/bin" "$ENV{CARGO_HOME}/bin")
+    if(COMP_CARGO)
+        set(COMP_DAN_DIR ${PROJECT_SOURCE_DIR}/extern/comp-dan)
+        add_custom_target(comp_dan ALL
+            COMMAND ${COMP_CARGO} +stable-x86_64-pc-windows-msvc build --release --target-dir ${CMAKE_BINARY_DIR}/comp-dan
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_BINARY_DIR}/comp-dan/release/comp_dan.dll ${PROJECT_SOURCE_DIR}/Program/comp_dan.dll
+            WORKING_DIRECTORY ${COMP_DAN_DIR}
+            COMMENT "Building comp_dan.dll (mania-tracker dan-calc)"
+            VERBATIM)
+        add_dependencies(Etterna comp_dan)
+    else()
+        message(WARNING "cargo not found: comp_dan.dll (dan estimate) will not be built")
+    endif()
+endif()
+
 # Compile Definitions
 if(DEFINED ENV{CI})
     target_compile_definitions(Etterna PRIVATE ALLOW_CRASH_UPLOAD)

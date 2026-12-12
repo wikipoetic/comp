@@ -1,0 +1,21 @@
+[package]
+name = "comp-dan"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "C ABI around mania-tracker's dan-calc for comp (native MinaCalc, no wasm)"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+dan-calc = { path = "../mania-tracker/algorithms/dan-calc/crates/dan-calc", default-features = false, features = ["native"] }
+
+# keeps this crate out of dan-calc's own workspace
+[workspace]
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+panic = "unwind"

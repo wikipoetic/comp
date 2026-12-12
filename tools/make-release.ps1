@@ -93,6 +93,8 @@ $licenseFiles = @{
     "muFFT.txt" = "extern\muFFT\COPYING"
     "GLEW.txt" = "extern\glew-1.5.8\LICENSE.txt"
     "Discord-SDK.txt" = "extern\discord\License-Notices.txt"
+    "mania-tracker.txt" = "extern\mania-tracker\LICENSE"
+    "dan-calc-LeoBlack.txt" = "extern\mania-tracker\algorithms\dan-calc\LICENSE-LEOBLACK"
 }
 foreach ($entry in $licenseFiles.GetEnumerator()) {
     $src = Join-Path $repo $entry.Value
