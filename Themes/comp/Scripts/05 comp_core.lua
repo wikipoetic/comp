@@ -252,6 +252,10 @@ compConfig:load()
 -- per profile: LocalProfiles/<id>/comp_settings/compProfile.lua
 compProfile = create_setting("compProfile", "compProfile.lua", {
     ActivePreset = "",
+    -- unlocked achievements, "id=unix;id=unix" (see 35 comp_profile.lua)
+    Achievements = "",
+    -- badges shown on the profile card, "id;id;id" (empty: the best ones)
+    FeaturedBadges = "",
 }, -1)
 
 local function profileSlot()

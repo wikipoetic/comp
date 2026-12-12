@@ -16,7 +16,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use dan_calc::{estimate, Family, Options, PlayedOd};
 
-pub const COMP_DAN_ABI: i32 = 4;
+pub const COMP_DAN_ABI: i32 = 5;
 
 #[repr(C)]
 pub struct CompDanResult {
@@ -221,4 +221,112 @@ pub unsafe extern "C" fn comp_osu_msd(osu: *const c_char) -> f64 {
     }
     let Ok(text) = CStr::from_ptr(osu).to_str() else { return -1.0 };
     convert::overall_msd(text).unwrap_or(-1.0)
+}
+
+// ---------------------------------------------------------------- async dans
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct CompDanAsyncResult {
+    pub id: u64,
+    pub result: CompDanResult,
+}
+
+impl Clone for CompDanResult {
+    fn clone(&self) -> Self {
+        CompDanResult {
+            ok: self.ok,
+            supported: self.supported,
+            family: self.family,
+            raw_dan: self.raw_dan,
+            confidence: self.confidence,
+            display_name: self.display_name,
+            tiles: self.tiles,
+            error: self.error,
+        }
+    }
+}
+impl Copy for CompDanResult {}
+
+struct DanQueue {
+    jobs: std::sync::Mutex<std::collections::VecDeque<(u64, String, f64, f64)>>,
+    ready: std::sync::Mutex<Vec<CompDanAsyncResult>>,
+    signal: std::sync::Condvar,
+}
+
+static DAN_QUEUE: std::sync::OnceLock<&'static DanQueue> = std::sync::OnceLock::new();
+
+fn dan_queue() -> &'static DanQueue {
+    DAN_QUEUE.get_or_init(|| {
+        let q: &'static DanQueue = Box::leak(Box::new(DanQueue {
+            jobs: std::sync::Mutex::new(std::collections::VecDeque::new()),
+            ready: std::sync::Mutex::new(Vec::new()),
+            signal: std::sync::Condvar::new(),
+        }));
+        // two workers: menus stay smooth, a screen of charts fills in fast
+        for _ in 0..2 {
+            std::thread::spawn(move || loop {
+                let job = {
+                    let mut jobs = q.jobs.lock().unwrap_or_else(|e| e.into_inner());
+                    while jobs.is_empty() {
+                        jobs = q.signal.wait(jobs).unwrap_or_else(|e| e.into_inner());
+                    }
+                    // newest first: what is on screen right now
+                    jobs.pop_back()
+                };
+                let Some((id, text, rate, od)) = job else { continue };
+                let mut r: CompDanResult = unsafe { std::mem::zeroed() };
+                if let Ok(c) = std::ffi::CString::new(text) {
+                    unsafe { comp_dan_estimate(c.as_ptr(), rate, od, &mut r) };
+                }
+                q.ready.lock().unwrap_or_else(|e| e.into_inner()).push(CompDanAsyncResult { id, result: r });
+            });
+        }
+        q
+    })
+}
+
+/// Queues a dan estimate; the result comes back from comp_dan_poll with `id`.
+///
+/// # Safety
+/// `osu` must be a NUL-terminated UTF-8 string.
+#[no_mangle]
+pub unsafe extern "C" fn comp_dan_request(id: u64, osu: *const c_char, rate: f64, od: f64) -> i32 {
+    if osu.is_null() {
+        return 0;
+    }
+    let Ok(text) = CStr::from_ptr(osu).to_str() else { return 0 };
+    let q = dan_queue();
+    let mut jobs = q.jobs.lock().unwrap_or_else(|e| e.into_inner());
+    // keep the queue short: old requests are for charts scrolled past
+    while jobs.len() > 200 {
+        jobs.pop_front();
+    }
+    jobs.push_back((id, text.to_string(), rate, od));
+    q.signal.notify_one();
+    1
+}
+
+/// Moves up to `max` finished estimates into `out`; returns how many.
+///
+/// # Safety
+/// `out` must point to `max` writable results.
+#[no_mangle]
+pub unsafe extern "C" fn comp_dan_poll(out: *mut CompDanAsyncResult, max: usize) -> usize {
+    if out.is_null() || max == 0 {
+        return 0;
+    }
+    let q = dan_queue();
+    let mut ready = q.ready.lock().unwrap_or_else(|e| e.into_inner());
+    let n = ready.len().min(max);
+    for (i, r) in ready.drain(..n).enumerate() {
+        *out.add(i) = r;
+    }
+    n
+}
+
+/// Drops queued (not yet started) estimates.
+#[no_mangle]
+pub extern "C" fn comp_dan_cancel_all() {
+    dan_queue().jobs.lock().unwrap_or_else(|e| e.into_inner()).clear();
 }

@@ -1,0 +1,575 @@
+-- comp song select: card wheel on the left, the song on the right, comp's
+-- own top bar. Underneath it still runs Rebirth's wheel engine (search,
+-- sorting, packs, favourites) and Rebirth's side panels (settings,
+-- downloads, search, avatars), which slide in from the right.
+--
+-- Keys: Left/Right songs, Enter play, Up Up / Down Down difficulty,
+-- EffectUp/EffectDown rate (Ctrl: 0.01 steps), right click pauses music.
+
+local U = COMP.ui
+local px, z = U.px, U.z
+local W, H = SCREEN_WIDTH, SCREEN_HEIGHT
+
+local TOP = px(110) -- Rebirth's panels expect a header this tall
+local pad = px(28)
+local wheelW = W * 0.43
+local itemH = px(84)
+local numWheelItems = 14
+local panelX = pad + wheelW + px(24)
+local panelW = W - panelX - pad
+
+local SKILLS = {"Stream", "Jumpstream", "Handstream", "Stamina", "JackSpeed", "Chordjack", "Technical"}
+
+local function rate() return getCurRateValue() end
+
+-- the chart of a song the wheel should talk about: the selected one, else
+-- the one closest to the selected difficulty
+local function chartFor(song)
+    local cur = GAMESTATE:GetCurrentSteps()
+    if cur and GAMESTATE:GetCurrentSong() == song then return cur end
+    local charts = WHEELDATA:GetChartsMatchingFilter(song)
+    if #charts == 0 then return nil end
+    local want = cur and Difficulty:Reverse()[cur:GetDifficulty()] or 3
+    local best, bestD
+    for _, c in ipairs(charts) do
+        local d = math.abs(Difficulty:Reverse()[c:GetDifficulty()] - want)
+        if bestD == nil or d < bestD then best, bestD = c, d end
+    end
+    return best
+end
+
+local function danFor(steps)
+    if steps == nil or COMP.dans == nil then return nil end
+    return COMP.dans.chartDan(steps:GetChartKey(), rate())
+end
+
+---------------------------------------------------------------- wheel items
+
+local function songItem()
+    return Def.ActorFrame {
+        Name = "SongFrame",
+        CompChartDanReadyMessageCommand = function(self, p)
+            if self.ck == p.chartkey and self.song then self:playcommand("Dan") end
+        end,
+        DanCommand = function(self)
+            local cd = danFor(self.steps)
+            local badge = self:GetChild("Badge")
+            if cd then
+                badge:visible(true):Load(COMP.dans.badgePath(cd.dan, cd.family))
+                badge:zoom(itemH * 0.5 / badge:GetHeight())
+                self:GetChild("DanName"):settext(COMP.dans.name(cd.dan, cd.family))
+            else
+                badge:visible(false)
+                self:GetChild("DanName"):settext(self.steps and (self.steps:GetStepsType() == "StepsType_Dance_Single") and "…" or "")
+            end
+        end,
+        U.rect(-wheelW / 2, -itemH / 2 + px(3), wheelW, itemH - px(6), U.SURFACE, "BG"),
+        U.rect(-wheelW / 2, -itemH / 2 + px(3), px(4), itemH - px(6), U.SURFACE2, "Stripe"),
+        Def.Sprite {
+            Name = "Banner",
+            InitCommand = function(self) self:halign(0):xy(-wheelW / 2 + px(14), 0) end,
+        },
+        U.text {name = "Title", x = -wheelW / 2 + px(170), y = -px(14), zoom = z(22), color = U.TEXT, maxwidth = wheelW * 0.5},
+        U.text {name = "Artist", x = -wheelW / 2 + px(170), y = px(16), zoom = z(15), color = U.DIM, maxwidth = wheelW * 0.5},
+        Def.Sprite {Name = "Badge", InitCommand = function(self) self:halign(0.5):xy(wheelW / 2 - px(150), 0) end},
+        U.text {name = "DanName", x = wheelW / 2 - px(110), y = -px(12), zoom = z(17), color = U.TEXT},
+        U.text {name = "MSD", x = wheelW / 2 - px(110), y = px(14), zoom = z(15), color = U.DIM},
+        U.text {name = "Grade", x = wheelW / 2 - px(18), y = 0, zoom = z(17), color = U.TEXT, align = 1},
+    }
+end
+
+local function songUpdater(f, song, isCurrent)
+    f.song = song
+    local steps = chartFor(song)
+    f.steps = steps
+    f.ck = steps and steps:GetChartKey() or nil
+    f:GetChild("Title"):settext(song:GetDisplayMainTitle())
+    f:GetChild("Artist"):settext(song:GetDisplayArtist() .. (song:GetDisplaySubTitle() ~= "" and ("  ·  " .. song:GetDisplaySubTitle()) or ""))
+    f:GetChild("BG"):diffuse(isCurrent and U.alpha(U.accent(), 0.14) or U.alpha(U.SURFACE, 0.92))
+    f:GetChild("Stripe"):diffuse(isCurrent and U.accent() or (steps and colorByDifficulty(GetCustomDifficulty(steps:GetStepsType(), steps:GetDifficulty())) or U.SURFACE2))
+    f:GetChild("MSD"):settext(steps and string.format("%.2f", steps:GetMSD(rate(), 1)) or "")
+    local grade = song:GetHighestGrade()
+    f:GetChild("Grade"):settext(grade and getGradeStrings(grade) or "")
+    local banner = f:GetChild("Banner")
+    local path = song:GetBannerPath() or THEME:GetPathG("Common", "fallback banner")
+    if banner.path ~= path then banner:Load(path) banner.path = path end
+    banner:zoomto(px(140), px(44))
+    f:playcommand("Dan")
+end
+
+local function groupItem()
+    return Def.ActorFrame {
+        Name = "GroupFrame",
+        U.rect(-wheelW / 2, -itemH / 2 + px(3), wheelW, itemH - px(6), U.SURFACE2, "BG"),
+        U.rect(-wheelW / 2, -itemH / 2 + px(3), px(4), itemH - px(6), U.FAINT, "Stripe"),
+        U.text {name = "Title", x = -wheelW / 2 + px(28), y = -px(12), zoom = z(24), color = U.TEXT, maxwidth = wheelW * 0.7},
+        U.text {name = "Info", x = -wheelW / 2 + px(28), y = px(18), zoom = z(15), color = U.DIM},
+        U.text {name = "Avg", x = wheelW / 2 - px(18), y = 0, zoom = z(20), color = U.accent(), align = 1},
+    }
+end
+
+local function groupUpdater(f, pack, isCurrent)
+    local count = WHEELDATA:GetFolderCount(pack)
+    local avg = WHEELDATA:GetFolderAverageDifficulty(pack)
+    f:GetChild("Title"):settext(pack)
+    f:GetChild("Info"):settextf("%d songs", count)
+    f:GetChild("Avg"):settext(avg and avg[1] and string.format("%.1f avg", avg[1]) or "")
+    f:GetChild("BG"):diffuse(isCurrent and U.alpha(U.accent(), 0.16) or U.alpha(U.SURFACE2, 0.95))
+    f:GetChild("Stripe"):diffuse(isCurrent and U.accent() or U.FAINT)
+end
+
+local visible = true
+local t = Def.ActorFrame {}
+
+t[#t + 1] = Def.ActorFrame {
+    Name = "WheelFile",
+    -- what Rebirth's search panel and header call on the wheel
+    WheelSettledMessageCommand = function(self, params) if params then self.hovered = params.hovered end end,
+    OpenedGroupMessageCommand = function(self, params) self.openedGroup = params.group end,
+    ClosedGroupMessageCommand = function(self) self.openedGroup = "" end,
+    ReloadWheelCommand = function(self)
+        local group, chartkey = self.openedGroup, nil
+        if self.hovered and self.hovered.GetDisplayMainTitle and GAMESTATE:GetCurrentSteps() then
+            chartkey = GAMESTATE:GetCurrentSteps():GetChartKey()
+        else
+            group = self.hovered
+        end
+        WHEELDATA:ReloadWheelData()
+        self:playcommand("ReloadFilteredSongs", {group = group, chartkey = chartkey})
+    end,
+    ApplyFilterCommand = function(self)
+        if WHEELDATA:IsSearchFilterEmpty() then
+            self:playcommand("ReloadWheel")
+        else
+            WHEELDATA:ReloadWheelData()
+            local exact = WHEELDATA:FindExactSearchMatchSong() or WHEELDATA:FindTheOnlySearchResult()
+            if exact then self:playcommand("FindSong", {song = exact})
+            else self:playcommand("ReloadFilteredSongs") end
+        end
+    end,
+    DFRFinishedMessageCommand = function(self, params)
+        if params and params.newsongs and params.newsongs > 0 then
+            self:playcommand("ReloadWheel")
+            ms.ok(params.newsongs .. " new songs loaded")
+        end
+    end,
+    DeletedCurrentSongMessageCommand = function(self) self:playcommand("ReloadWheel") end,
+    ReloadedCurrentPackMessageCommand = function(self) self:playcommand("ReloadWheel") end,
+    ReloadedCurrentSongMessageCommand = function(self) self:playcommand("ReloadWheel") end,
+    -- MSD and dans depend on the rate
+    CurrentRateChangedMessageCommand = function(self) self:playcommand("UpdateWheel") end,
+    ChangedStepsMessageCommand = function(self) self:playcommand("UpdateWheel") end,
+
+    Def.ActorFrame {
+        Name = "WheelContainer",
+        InitCommand = function(self)
+            self:xy(pad + wheelW / 2, TOP + (H - TOP) / 2 - itemH)
+            SCREENMAN:set_input_redirected(PLAYER_1, true)
+        end,
+        BeginCommand = function(self)
+            SCREENMAN:GetTopScreen():GetMusicWheel():visible(false)
+        end,
+        MusicWheel:new({
+            count = numWheelItems,
+            startOnPreferred = true,
+            songActorBuilder = songItem,
+            groupActorBuilder = groupItem,
+            songActorUpdater = songUpdater,
+            groupActorUpdater = groupUpdater,
+            highlightBuilder = function() return Def.ActorFrame {} end,
+            frameTransformer = function(frame, offsetFromCenter, index, total)
+                frame:xy(0, offsetFromCenter * itemH)
+                local d = math.abs(offsetFromCenter)
+                frame:diffusealpha(math.max(0, 1 - math.max(0, d - 4) * 0.35))
+            end,
+            frameBuilder = function()
+                local f
+                f = Def.ActorFrame {
+                    Name = "ItemFrame",
+                    InitCommand = function(self) f.actor = self end,
+                    UIElements.QuadButton(1) .. {
+                        InitCommand = function(self) self:diffusealpha(0):zoomto(wheelW, itemH) end,
+                        MouseDownCommand = function(self, params)
+                            if not visible or params.event ~= "DeviceButton_left mouse button" then return end
+                            local distance = math.floor(self:GetParent().index - numWheelItems / 2) - 1
+                            local wheel = self:GetParent():GetParent()
+                            if distance ~= 0 then
+                                wheel:playcommand("Move", {direction = distance})
+                                wheel:playcommand("OpenIfGroup")
+                            else
+                                wheel:playcommand("SelectCurrent")
+                            end
+                        end,
+                    },
+                    groupItem() .. {BeginCommand = function(self) f.actor.g = self end},
+                    songItem() .. {BeginCommand = function(self) f.actor.s = self end},
+                }
+                return f
+            end,
+            frameUpdater = function(frame, item, offset, isCurrent)
+                if item.GetAllSteps then
+                    frame.s:visible(true) frame.g:visible(false)
+                    songUpdater(frame.s, item, isCurrent)
+                else
+                    frame.s:visible(false) frame.g:visible(true)
+                    groupUpdater(frame.g, item, isCurrent)
+                end
+            end,
+        }),
+    },
+    -- mouse wheel over the left side scrolls the list
+    Def.Quad {
+        InitCommand = function(self) self:halign(0):valign(0):xy(0, TOP):zoomto(panelX, H - TOP):diffusealpha(0) end,
+        MouseScrollMessageCommand = function(self, params)
+            if visible and isOver(self) then
+                self:GetParent():GetChild("WheelContainer"):playcommand("Move", {direction = params.direction == "Up" and -1 or 1})
+            end
+        end,
+        MouseClickPressMessageCommand = function(self, params)
+            if params and params.button == "DeviceButton_right mouse button" and isOver(self) then
+                SCREENMAN:GetTopScreen():PauseSampleMusic()
+            end
+        end,
+    },
+}
+
+---------------------------------------------------------------- song panel
+
+local panel = Def.ActorFrame {
+    Name = "SongPanel",
+    InitCommand = function(self) self:xy(panelX, TOP + pad) end,
+    WheelSettledMessageCommand = function(self, p) self:playcommand("Set", p) end,
+    ChangedStepsMessageCommand = function(self) self:playcommand("Set") end,
+    CurrentStepsChangedMessageCommand = function(self) self:playcommand("Set") end,
+    CurrentRateChangedMessageCommand = function(self) self:playcommand("Set") end,
+    CompChartDanReadyMessageCommand = function(self, p)
+        local s = GAMESTATE:GetCurrentSteps()
+        if s and s:GetChartKey() == p.chartkey then self:playcommand("Set") end
+    end,
+    PlayerInfoFrameTabSetMessageCommand = function(self)
+        self:finishtweening():smooth(0.12):diffusealpha(0):x(W)
+    end,
+    GeneralTabSetMessageCommand = function(self)
+        self:finishtweening():smooth(0.12):diffusealpha(1):x(panelX)
+    end,
+}
+local ph = H - TOP - pad * 2
+panel[#panel + 1] = U.rect(0, 0, panelW, ph, U.alpha(U.SURFACE, 0.94))
+panel[#panel + 1] = U.rect(0, 0, px(48), px(3), U.accent())
+
+-- title block
+panel[#panel + 1] = U.text {name = "Title", x = px(24), y = px(44), zoom = z(38), large = true, color = U.TEXT, maxwidth = panelW - px(48)}
+panel[#panel + 1] = U.text {name = "Artist", x = px(24), y = px(84), zoom = z(18), color = U.DIM, maxwidth = panelW - px(48)}
+panel[#panel + 1] = U.text {name = "ChartName", x = px(24), y = px(112), zoom = z(18), color = U.accent(), maxwidth = panelW - px(48)}
+
+-- difficulty chips
+local chipW, chipH = px(118), px(54)
+local maxChips = math.floor((panelW - px(48)) / (chipW + px(8)))
+for i = 1, maxChips do
+    panel[#panel + 1] = Def.ActorFrame {
+        Name = "Chip" .. i,
+        InitCommand = function(self) self:xy(px(24) + (i - 1) * (chipW + px(8)), px(140)) end,
+        U.rect(0, 0, chipW, chipH, U.SURFACE2, "BG"),
+        U.rect(0, 0, chipW, px(3), U.FAINT, "Top"),
+        U.text {name = "MSD", x = px(10), y = px(22), zoom = z(19), color = U.TEXT},
+        U.text {name = "Label", x = px(10), y = px(42), zoom = z(12), color = U.DIM, maxwidth = chipW - px(20)},
+        UIElements.QuadButton(1) .. {
+            InitCommand = function(self) self:halign(0):valign(0):zoomto(chipW, chipH):diffusealpha(0) end,
+            MouseDownCommand = function(self)
+                local s = self:GetParent().steps
+                if s then
+                    GAMESTATE:SetPreferredDifficulty(PLAYER_1, s:GetDifficulty())
+                    GAMESTATE:SetCurrentSteps(PLAYER_1, s)
+                    MESSAGEMAN:Broadcast("ChangedSteps", {steps = s})
+                end
+            end,
+        },
+    }
+end
+
+-- the big numbers: MSD, chart dan, rate
+local bigY = px(218)
+panel[#panel + 1] = U.text {x = px(24), y = bigY + px(14), zoom = z(14), color = U.DIM, text = U.spaced("MSD")}
+panel[#panel + 1] = U.text {name = "BigMSD", x = px(24), y = bigY + px(64), zoom = z(64), large = true, color = U.TEXT}
+panel[#panel + 1] = U.text {name = "TopSkill", x = px(24), y = bigY + px(108), zoom = z(16), color = U.DIM}
+local danX = panelW * 0.36
+panel[#panel + 1] = U.text {x = danX, y = bigY + px(14), zoom = z(14), color = U.DIM, text = U.spaced("Chart dan")}
+panel[#panel + 1] = Def.Sprite {Name = "DanBadge", InitCommand = function(self) self:halign(0):valign(0.5):xy(danX, bigY + px(68)) end}
+panel[#panel + 1] = U.text {name = "DanName", x = danX + px(110), y = bigY + px(58), zoom = z(28), large = true, color = U.accent()}
+panel[#panel + 1] = U.text {name = "DanTile", x = danX + px(110), y = bigY + px(92), zoom = z(15), color = U.DIM}
+local rateX = panelW * 0.72
+panel[#panel + 1] = U.text {x = rateX, y = bigY + px(14), zoom = z(14), color = U.DIM, text = U.spaced("Rate")}
+panel[#panel + 1] = U.text {name = "Rate", x = rateX, y = bigY + px(64), zoom = z(52), large = true, color = U.TEXT}
+panel[#panel + 1] = U.text {name = "RateNote", x = rateX, y = bigY + px(108), zoom = z(15), color = U.DIM}
+
+-- facts line
+panel[#panel + 1] = U.rect(px(24), bigY + px(134), panelW - px(48), 1, U.LINE)
+panel[#panel + 1] = U.text {name = "Facts", x = px(24), y = bigY + px(160), zoom = z(17), color = U.TEXT, maxwidth = panelW - px(48)}
+
+-- skillset bars, two columns
+local skY = bigY + px(196)
+local colW = (panelW - px(72)) / 2
+for i, name in ipairs(SKILLS) do
+    local col = (i - 1) % 2
+    local row = math.floor((i - 1) / 2)
+    panel[#panel + 1] = Def.ActorFrame {
+        Name = "Skill" .. i,
+        InitCommand = function(self) self:xy(px(24) + col * (colW + px(24)), skY + row * px(42)) end,
+        U.text {x = 0, y = 0, zoom = z(15), color = U.DIM, text = name},
+        U.text {name = "Value", x = colW, y = 0, zoom = z(15), color = U.TEXT, align = 1},
+        U.bar(0, px(12), colW, px(5), "Bar"),
+    }
+end
+
+-- local scores at this rate and others
+local scY = skY + 4 * px(42) + px(18)
+panel[#panel + 1] = U.text {x = px(24), y = scY, zoom = z(14), color = U.DIM, text = U.spaced("Your scores")}
+local scoreRows = math.max(1, math.floor((ph - scY - px(70)) / px(34)))
+for i = 1, scoreRows do
+    panel[#panel + 1] = Def.ActorFrame {
+        Name = "Score" .. i,
+        InitCommand = function(self) self:xy(px(24), scY + px(16) + i * px(34)) end,
+        U.text {name = "Wife", x = 0, y = 0, zoom = z(17), color = U.TEXT},
+        U.text {name = "Rate", x = px(140), y = 0, zoom = z(15), color = U.DIM},
+        U.text {name = "SSR", x = px(240), y = 0, zoom = z(15), color = U.DIM},
+        U.text {name = "Judges", x = px(360), y = 0, zoom = z(14), color = U.FAINT},
+        U.text {name = "Date", x = panelW - px(48), y = 0, zoom = z(14), color = U.FAINT, align = 1},
+    }
+end
+panel[#panel + 1] = U.text {x = px(24), y = ph - px(24), zoom = z(14), color = U.FAINT,
+    text = "Left/Right songs   ·   Enter play   ·   Up Up / Down Down difficulty   ·   EffectUp/Down rate (Ctrl 0.01)   ·   right click pause music",
+    maxwidth = panelW - px(48)}
+
+local function scoresFor(steps)
+    local out = {}
+    local ok, byRate = pcall(function() return SCOREMAN:GetScoresByKey(steps:GetChartKey()) end)
+    if not ok or byRate == nil then return out end
+    for _, sar in pairs(byRate) do
+        for _, s in ipairs(sar:GetScores()) do out[#out + 1] = s end
+    end
+    table.sort(out, function(a, b) return a:GetWifeScore() > b:GetWifeScore() end)
+    return out
+end
+
+panel.SetCommand = function(self)
+    local song, steps = GAMESTATE:GetCurrentSong(), GAMESTATE:GetCurrentSteps()
+    self:visible(song ~= nil)
+    if song == nil then return end
+    local r = rate()
+    self:GetChild("Title"):settext(song:GetDisplayMainTitle())
+    self:GetChild("Artist"):settext(song:GetDisplayArtist() .. "   ·   " .. song:GetGroupName())
+    local chartName = steps and COMP.importedChartName and COMP.importedChartName(steps) or nil
+    if chartName == nil and steps then
+        chartName = getDifficulty(steps:GetDifficulty()) .. (steps:GetAuthorCredit() ~= "" and ("  ·  " .. steps:GetAuthorCredit()) or "")
+    end
+    self:GetChild("ChartName"):settext(chartName or "")
+
+    local charts = WHEELDATA:GetChartsMatchingFilter(song)
+    for i = 1, maxChips do
+        local chip = self:GetChild("Chip" .. i)
+        local c = charts[i]
+        chip.steps = c
+        chip:visible(c ~= nil)
+        if c then
+            local col = colorByDifficulty(GetCustomDifficulty(c:GetStepsType(), c:GetDifficulty()))
+            local sel = c == steps
+            chip:GetChild("BG"):diffuse(sel and U.alpha(U.accent(), 0.18) or U.SURFACE2)
+            chip:GetChild("Top"):diffuse(col)
+            chip:GetChild("MSD"):settextf("%.2f", c:GetMSD(r, 1))
+            local cd = danFor(c)
+            local name = COMP.importedChartName and COMP.importedChartName(c) or getShortDifficulty(getDifficulty(c:GetDifficulty()))
+            chip:GetChild("Label"):settext((cd and (COMP.dans.name(cd.dan, cd.family) .. " · ") or "") .. name)
+        end
+    end
+
+    if steps == nil then return end
+    local msd = steps:GetMSD(r, 1)
+    self:GetChild("BigMSD"):settextf("%.2f", msd)
+    local best, bestV = 1, -1
+    for i = 2, 8 do
+        local v = steps:GetMSD(r, i)
+        if v > bestV then best, bestV = i, v end
+        local row = self:GetChild("Skill" .. (i - 1))
+        row:GetChild("Value"):settextf("%.2f", v)
+        row:GetChild("Bar"):playcommand("SetBar", {fraction = v / math.max(1, msd * 1.15)})
+    end
+    self:GetChild("TopSkill"):settext("top skill: " .. SKILLS[best - 1])
+
+    local cd = danFor(steps)
+    local badge = self:GetChild("DanBadge")
+    if cd then
+        badge:visible(true):Load(COMP.dans.badgePath(cd.dan, cd.family))
+        badge:zoom(px(96) / badge:GetHeight())
+        self:GetChild("DanName"):settext(COMP.dans.name(cd.dan, cd.family) .. " dan")
+        local tile = cd.tiles and cd.tiles[1]
+        self:GetChild("DanTile"):settextf("%s%.2f", tile and (tile:sub(1, 1):upper() .. tile:sub(2) .. "   ·   ") or "", cd.dan)
+    else
+        badge:visible(false)
+        local dance = steps:GetStepsType() == "StepsType_Dance_Single"
+        self:GetChild("DanName"):settext(dance and "working…" or "-")
+        self:GetChild("DanTile"):settext(dance and "" or "4K only")
+    end
+
+    self:GetChild("Rate"):settext(COMP.rates.text(r))
+    local note = COMP.rates.note(r)
+    self:GetChild("RateNote"):settext(note or "ranked"):diffuse(note and U.BAD or U.DIM)
+
+    local len = steps:GetLengthSeconds() / r
+    local notes = steps:GetRadarValues(PLAYER_1):GetValue("RadarCategory_Notes")
+    local bpms = song:GetDisplayBpms()
+    local bpm = bpms and (math.abs(bpms[1] - bpms[2]) < 0.5 and string.format("%d", bpms[1] * r + 0.5) or
+        string.format("%d-%d", bpms[1] * r + 0.5, bpms[2] * r + 0.5)) or "?"
+    self:GetChild("Facts"):settextf("%s   ·   %s BPM   ·   %d notes   ·   %.1f NPS",
+        SecondsToMMSS(len), bpm, notes, len > 0 and notes / len or 0)
+
+    local scores = scoresFor(steps)
+    for i = 1, scoreRows do
+        local row = self:GetChild("Score" .. i)
+        local s = scores[i]
+        row:visible(s ~= nil)
+        if s then
+            local sr = s:GetMusicRate()
+            row:GetChild("Wife"):settextf("%.2f%%", s:GetWifeScore() * 100)
+            row:GetChild("Wife"):diffuse(math.abs(sr - r) < 0.001 and U.accent() or U.TEXT)
+            row:GetChild("Rate"):settext(COMP.rates.text(sr))
+            row:GetChild("SSR"):settextf("%.2f", s:GetSkillsetSSR("Overall"))
+            row:GetChild("Judges"):settextf("%d / %d / %d / %d / %d / %d",
+                s:GetTapNoteScore("TapNoteScore_W1"), s:GetTapNoteScore("TapNoteScore_W2"),
+                s:GetTapNoteScore("TapNoteScore_W3"), s:GetTapNoteScore("TapNoteScore_W4"),
+                s:GetTapNoteScore("TapNoteScore_W5"), s:GetTapNoteScore("TapNoteScore_Miss"))
+            row:GetChild("Date"):settext(s:GetDate():sub(1, 10))
+        end
+    end
+    if #scores == 0 then
+        self:GetChild("Score1"):visible(true)
+        self:GetChild("Score1"):GetChild("Wife"):settext("Not played yet"):diffuse(U.DIM)
+        for _, n in ipairs({"Rate", "SSR", "Judges", "Date"}) do self:GetChild("Score1"):GetChild(n):settext("") end
+    end
+end
+
+-- difficulty: Up Up / Down Down; rate: EffectUp / EffectDown
+panel.BeginCommand = function(self)
+    local scr = SCREENMAN:GetTopScreen()
+    local last, lastTime = nil, 0
+    scr:AddInputCallback(function(event)
+        if not CONTEXTMAN:CheckContextSet(scr:GetName(), "Main1") then return end
+        if event.type == "InputEventType_Release" then return end
+        local b = event.button
+        if b == "EffectUp" or b == "EffectDown" then
+            changeMusicRate(b == "EffectUp" and 1 or -1, INPUTFILTER:IsShiftPressed())
+            return
+        end
+        if event.type ~= "InputEventType_FirstPress" then return end
+        local dir = (b == "Up" or b == "MenuUp") and -1 or ((b == "Down" or b == "MenuDown") and 1 or nil)
+        if dir == nil then return end
+        local now = GetTimeSinceStart()
+        if last == dir and now - lastTime < 0.4 then
+            local song, steps = GAMESTATE:GetCurrentSong(), GAMESTATE:GetCurrentSteps()
+            if song and steps then
+                local charts = WHEELDATA:GetChartsMatchingFilter(song)
+                for i, c in ipairs(charts) do
+                    if c == steps then
+                        local n = charts[i + dir]
+                        if n then
+                            GAMESTATE:SetPreferredDifficulty(PLAYER_1, n:GetDifficulty())
+                            GAMESTATE:SetCurrentSteps(PLAYER_1, n)
+                            MESSAGEMAN:Broadcast("ChangedSteps", {steps = n})
+                        end
+                        break
+                    end
+                end
+            end
+            last = nil
+        else
+            last, lastTime = dir, now
+        end
+    end)
+end
+t[#t + 1] = panel
+
+---------------------------------------------------------------- top bar
+
+local bar = Def.ActorFrame {Name = "CompTopBar"}
+bar[#bar + 1] = U.rect(0, 0, W, TOP, U.alpha(U.SURFACE, 0.97))
+bar[#bar + 1] = U.rect(0, TOP - 1, W, 1, U.LINE)
+bar[#bar + 1] = Def.Sprite {
+    Texture = THEME:GetPathG("", "comp logo"),
+    InitCommand = function(self) self:halign(0):valign(0.5):xy(pad, TOP / 2):zoomto(px(58), px(58)) end,
+}
+bar[#bar + 1] = U.text {x = pad + px(70), y = TOP / 2, zoom = z(34), large = true, color = U.TEXT, text = "comp"}
+
+local navItems = {
+    {"Play", function() MESSAGEMAN:Broadcast("GeneralTabSet") end},
+    {"Search", function() MESSAGEMAN:Broadcast("PlayerInfoFrameTabSet", {tab = "Search"}) end},
+    {"Stats", function() COMP.openStats() end},
+    {"Profile", function() COMP.openProfile() end},
+    {"Downloads", function() MESSAGEMAN:Broadcast("PlayerInfoFrameTabSet", {tab = "Downloads"}) end},
+    {"Settings", function() MESSAGEMAN:Broadcast("PlayerInfoFrameTabSet", {tab = "Settings"}) end},
+    {"Exit", function() SCREENMAN:GetTopScreen():Cancel() end},
+}
+local navX = pad + px(230)
+local navW = px(128)
+local activeNav = 1
+for i, item in ipairs(navItems) do
+    bar[#bar + 1] = Def.ActorFrame {
+        Name = "Nav" .. i,
+        InitCommand = function(self) self:xy(navX + (i - 1) * navW, 0) self:playcommand("Look") end,
+        GeneralTabSetMessageCommand = function(self) activeNav = 1 self:playcommand("Look") end,
+        PlayerInfoFrameTabSetMessageCommand = function(self, p)
+            local map = {Search = 2, Downloads = 5, Settings = 6}
+            activeNav = p and map[p.tab] or 0
+            self:playcommand("Look")
+        end,
+        LookCommand = function(self)
+            local on = activeNav == i
+            self:GetChild("Label"):diffuse(on and U.TEXT or U.DIM)
+            self:GetChild("Under"):diffusealpha(on and 1 or 0)
+        end,
+        U.text {name = "Label", x = navW / 2, y = TOP / 2, zoom = z(19), color = U.DIM, align = 0.5, text = item[1]},
+        U.rect(navW * 0.2, TOP - px(4), navW * 0.6, px(3), U.accent(), "Under"),
+        UIElements.QuadButton(1) .. {
+            InitCommand = function(self) self:halign(0):valign(0):zoomto(navW, TOP):diffusealpha(0) end,
+            MouseOverCommand = function(self) self:GetParent():GetChild("Label"):diffuse(U.TEXT) end,
+            MouseOutCommand = function(self) self:GetParent():playcommand("Look") end,
+            MouseDownCommand = function(self, p)
+                if p.event == "DeviceButton_left mouse button" then item[2]() end
+            end,
+        },
+    }
+end
+
+-- compact profile on the right: click for the avatar page
+local cardW = px(430)
+bar[#bar + 1] = COMP.profile.cardActor(cardW, TOP - px(16), {badges = 3, name = "MiniCard"}) .. {
+    OnCommand = function(self) self:xy(W - pad - cardW, px(8)) end,
+}
+bar[#bar + 1] = UIElements.QuadButton(1) .. {
+    InitCommand = function(self) self:halign(0):valign(0):xy(W - pad - cardW, px(8)):zoomto(TOP, TOP - px(16)):diffusealpha(0) end,
+    MouseDownCommand = function(self, p)
+        if p.event == "DeviceButton_left mouse button" then
+            MESSAGEMAN:Broadcast("PlayerInfoFrameTabSet", {tab = "AssetSettings"})
+        end
+    end,
+}
+t[#t + 1] = bar
+
+-- the song's background behind everything, dimmed
+table.insert(t, 1, Def.Sprite {
+    Name = "SongBG",
+    InitCommand = function(self) self:Center() end,
+    WheelSettledMessageCommand = function(self) self:playcommand("Load") end,
+    LoadCommand = function(self)
+        local song = GAMESTATE:GetCurrentSong()
+        local path = song and song:GetBackgroundPath() or nil
+        if path == self.path then return end
+        self.path = path
+        if path then
+            self:finishtweening():diffusealpha(0):Load(path)
+            self:scaletocover(0, 0, W, H):smooth(0.3):diffusealpha(0.16)
+        else
+            self:diffusealpha(0)
+        end
+    end,
+})
+
+return t

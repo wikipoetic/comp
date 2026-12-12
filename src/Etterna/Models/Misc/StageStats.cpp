@@ -1,4 +1,5 @@
 #include "Etterna/Globals/global.h"
+#include <cmath>
 #include "Etterna/Singletons/CryptManager.h"
 #include "Etterna/Singletons/GameState.h"
 #include "Etterna/MinaCalc/MinaCalc.h"
@@ -435,6 +436,15 @@ DetermineScoreEligibility(const PlayerStageStats& pss, const PlayerState& ps)
 		return false;
 	}
 
+	// comp: only rates on 0.05 steps are ranked (free rates still save)
+	{
+		const auto rate = GAMESTATE->m_SongOptions.GetCurrent().m_fMusicRate;
+		const auto steps = rate / 0.05F;
+		if (std::abs(steps - std::round(steps)) > 0.002F) {
+			return false;
+		}
+	}
+
 	// you failed.
 	if (pss.GetGrade() == Grade_Failed) {
 		return false;
@@ -739,6 +749,12 @@ StageStats::FinalizeScores()
 	if (AdjustSync::IsSyncDataChanged()) {
 		Locator::getLogger()->info(
 		  "Sync changes (song or global) detected - saved nothing");
+		return;
+	}
+
+	// comp: scores under 0.5x don't count at all
+	if (GAMESTATE->m_SongOptions.GetCurrent().m_fMusicRate < 0.5F - 0.0001F) {
+		Locator::getLogger()->info("Rate under 0.5x - saved nothing");
 		return;
 	}
 

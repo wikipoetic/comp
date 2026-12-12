@@ -134,7 +134,7 @@ local function chartDanElement()
     local rate = getCurRateValue and getCurRateValue() or 1
     local cd
     if steps and GAMESTATE:GetCurrentStyle():ColumnsPerPlayer() == 4 and COMP.dans and COMP.dans.available() then
-        local ok, r = pcall(COMP.dans.chartDan, steps:GetChartKey(), rate)
+        local ok, r = pcall(COMP.dans.chartDan, steps:GetChartKey(), rate, true)
         if ok then cd = r end
     end
     local tile = cd and cd.tiles and cd.tiles[1] or nil

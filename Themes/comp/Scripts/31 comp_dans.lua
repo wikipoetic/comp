@@ -23,10 +23,6 @@ local D = COMP.dans
 -- bump when chart dans would come out differently (dan-calc update)
 local CHART_DAN_VERSION = 2
 
--- new chart dans computed per estimate (about 0.15 s each); the rest are
--- filled in the background on menu screens (COMP.dans.warmupStep)
-D.COMPUTE_BUDGET = 30
-D.computedCount = 0
 
 -- osu! stable accuracy (OD 8) and the Wife3 J4 the same hits score
 D.OSU_TO_WIFE3 = {
@@ -134,8 +130,36 @@ function D.available()
     return CompDanAvailable ~= nil and CompDanAvailable()
 end
 
-function D.chartDan(chartkey, rate, cachedOnly)
-    local key = chartkey .. "@" .. string.format("%.3f", rate)
+-- rates are kept to 0.01 for chart dans
+local function rateKey(rate)
+    return math.floor((rate or 1) * 100 + 0.5) / 100
+end
+
+local pending = {} -- key -> true while dan-calc works on it
+
+local function store(chartkey, rate, r)
+    local key = chartkey .. "@" .. string.format("%.2f", rate)
+    if r == nil then
+        memo[key] = false
+        if CompStatsSetChartDan then CompStatsSetChartDan(chartkey, rate, 0, "none|", CHART_DAN_VERSION) end
+        return nil
+    end
+    local result = {dan = r.dan, family = r.family, tiles = splitTiles(r.tiles)}
+    if CompStatsSetChartDan then
+        CompStatsSetChartDan(chartkey, rate, r.dan, r.family .. "|" .. r.tiles, CHART_DAN_VERSION)
+    end
+    memo[key] = result
+    return result
+end
+
+-- A chart's dan at a rate: {dan, family, tiles} or nil. Cached ones come
+-- back at once; others are worked out in the background (the result is
+-- announced with CompChartDanReady {chartkey, rate}) unless `sync` asks
+-- to wait for it.
+function D.chartDan(chartkey, rate, sync)
+    if chartkey == nil then return nil end
+    rate = rateKey(rate)
+    local key = chartkey .. "@" .. string.format("%.2f", rate)
     if memo[key] ~= nil then return memo[key] or nil end
     local cached = COMP.stats.query(
         "SELECT dan, skill FROM chart_dan WHERE chartkey = ? AND ABS(rate - ?) < 0.0005 AND version = ?",
@@ -146,23 +170,27 @@ function D.chartDan(chartkey, rate, cachedOnly)
         memo[key] = {dan = cached.dan, family = family, tiles = splitTiles(tiles)}
         return memo[key]
     end
-    if CompDanEstimate == nil or cachedOnly then return nil, "pending" end
-    D.computedCount = D.computedCount + 1
-    local r, reason = CompDanEstimate(chartkey, rate)
-    if r == nil then
-        -- remember charts dan-calc can't rate, but not a missing DLL/chart
-        if reason ~= "dan-calc not available" and reason ~= "chart not loaded" and CompStatsSetChartDan then
-            CompStatsSetChartDan(chartkey, rate, 0, "none|", CHART_DAN_VERSION)
-            memo[key] = false
-        end
-        return nil
+    if sync and CompDanEstimate then
+        local r, reason = CompDanEstimate(chartkey, rate)
+        if r == nil and (reason == "dan-calc not available" or reason == "chart not loaded") then return nil end
+        return store(chartkey, rate, r)
     end
-    local result = {dan = r.dan, family = r.family, tiles = splitTiles(r.tiles)}
-    if CompStatsSetChartDan then
-        CompStatsSetChartDan(chartkey, rate, r.dan, r.family .. "|" .. r.tiles, CHART_DAN_VERSION)
+    if CompDanRequest == nil then return nil end
+    if not pending[key] and CompDanRequest(chartkey, rate) then pending[key] = true end
+    return nil, "pending"
+end
+
+-- the system layer calls this every frame: take in finished estimates
+function D.poll()
+    if CompDanPoll == nil then return end
+    local done = CompDanPoll()
+    if #done == 0 then return end
+    for _, r in ipairs(done) do
+        local rate = rateKey(r.rate)
+        pending[r.chartkey .. "@" .. string.format("%.2f", rate)] = nil
+        store(r.chartkey, rate, r.ok and r or nil)
+        MESSAGEMAN:Broadcast("CompChartDanReady", {chartkey = r.chartkey, rate = rate})
     end
-    memo[key] = result
-    return result
 end
 
 -- danFromClears: credited clears sorted best first -> verdict or nil
@@ -197,10 +225,9 @@ function D.estimate(untilUnix)
     end
     -- best clear per chart and side (selectDanRatingClears)
     local best = {}
-    local startCount = D.computedCount
     result.pending = 0
     for _, p in ipairs(COMP.stats.query(sql, params)) do
-        local cd, why = D.chartDan(p.chartkey, p.rate, D.computedCount - startCount >= D.COMPUTE_BUDGET)
+        local cd, why = D.chartDan(p.chartkey, p.rate)
         if why == "pending" then result.pending = result.pending + 1 end
         if cd ~= nil then
             local c = D.credit(cd.dan, cd.family, cd.tiles[1], p.wife_j4)
@@ -336,23 +363,25 @@ function D.htmlSection()
     return table.concat(out)
 end
 
--- background warm-up: rate one not-yet-cached chart of the profile's 4K
--- plays per call (the system layer calls it on menu screens)
+-- background warm-up: asks for the dans of the profile's played charts
+-- that aren't cached yet, a few at a time (the system layer calls it)
 local queue = {}
 function D.warmupStep()
     if not D.available() or COMP.stats == nil then return end
     if #queue == 0 then
+        if queue.done then return end
         queue = COMP.stats.query([[
             SELECT DISTINCT p.chartkey AS chartkey, p.rate AS rate FROM plays p
             WHERE p.keys = 4 AND p.failed = 0 AND NOT EXISTS (
                 SELECT 1 FROM chart_dan d WHERE d.chartkey = p.chartkey
                   AND ABS(d.rate - p.rate) < 0.0005 AND d.version = ?)
-            LIMIT 50]], {CHART_DAN_VERSION})
+            LIMIT 40]], {CHART_DAN_VERSION})
         if #queue == 0 then queue = {done = true} return end
     end
-    if queue.done then return end
-    local item = table.remove(queue)
-    if item then D.chartDan(item.chartkey, item.rate) end
+    for _ = 1, 4 do
+        local item = table.remove(queue)
+        if item then D.chartDan(item.chartkey, item.rate) end
+    end
 end
 
 -- new plays can need new chart dans: look again
@@ -374,5 +403,7 @@ function D.badgePath(dan, family)
     else
         file = "dans/reform/" .. BADGE_LEVELS[level] .. BADGE_TIERS[variant]
     end
-    return THEME:GetPathG("", file)
+    -- an exact file path: GetPathG("", "dans/reform/7") would also match
+    -- 7-low, 7-mid-high, ... and stop the game with a dialog
+    return "/" .. THEME:GetCurrentThemeDirectory() .. "Graphics/" .. file .. ".png"
 end

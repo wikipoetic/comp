@@ -32,6 +32,8 @@ t[#t + 1] = Def.ActorFrame {
     Name = "CompDanWarmup",
     InitCommand = function(self)
         self:SetUpdateFunction(function(_, delta)
+            -- finished chart dans come in every frame (cheap when none)
+            if COMP.dans ~= nil and COMP.dans.poll ~= nil then COMP.dans.poll() end
             warmAcc = warmAcc + delta
             if warmAcc < 0.3 then return end
             warmAcc = 0
@@ -55,7 +57,7 @@ t[#t + 1] = Def.ActorFrame {
             end
             if COMP.dans == nil then return end
             local name = top:GetName()
-            if name ~= "ScreenSelectMusic" and name ~= "ScreenTitleMenu" and name ~= "ScreenCompStats" then return end
+            if name:find("Gameplay") or name:find("Evaluation") then return end
             if PROFILEMAN:GetProfile(PLAYER_1) == nil then return end
             COMP.dans.warmupStep()
         end)

@@ -32,6 +32,7 @@
 #include "RageUtil/File/RageFileManager.h"
 
 #include <algorithm>
+#include <map>
 #include <cmath>
 #include <sstream>
 #include <string>
@@ -64,7 +65,7 @@ NativePath(const std::string& gamePath) -> std::string
 	return path;
 }
 
-constexpr int EXPECTED_ABI = 4;
+constexpr int EXPECTED_ABI = 5;
 constexpr double DAN_OD = 8.0;
 
 struct CompDanResult
@@ -96,7 +97,20 @@ struct CompConvertStatus
 	unsigned rate_copies;
 };
 
+struct CompDanAsyncResult
+{
+	unsigned long long id;
+	CompDanResult result;
+};
+
 using EstimateFn = int (*)(const char*, double, double, CompDanResult*);
+using RequestFn = int (*)(unsigned long long, const char*, double, double);
+using PollFn = size_t (*)(CompDanAsyncResult*, size_t);
+RequestFn requestFn = nullptr;
+PollFn pollFn = nullptr;
+// request id -> (chartkey, rate)
+std::map<unsigned long long, std::pair<std::string, double>> pendingDans;
+unsigned long long nextDanId = 1;
 using AbiFn = int (*)();
 using ConvertStartFn = int (*)(const char*, unsigned);
 using ConvertStatusFn = int (*)(CompConvertStatus*);
@@ -129,6 +143,9 @@ LoadDanCalc() -> bool
 		return false;
 	}
 	estimateFn = fn;
+	requestFn =
+	  reinterpret_cast<RequestFn>(GetProcAddress(dll, "comp_dan_request"));
+	pollFn = reinterpret_cast<PollFn>(GetProcAddress(dll, "comp_dan_poll"));
 	convertStartFn =
 	  reinterpret_cast<ConvertStartFn>(GetProcAddress(dll, "comp_convert_start"));
 	convertStatusFn = reinterpret_cast<ConvertStatusFn>(
@@ -294,6 +311,67 @@ LuaFunc_CompForgetImportCache(lua_State* L)
 	return 0;
 }
 
+/* CompDanRequest(chartkey, rate) -> true if queued. The estimate runs on
+ * a worker thread; CompDanPoll() returns finished ones as a list of
+ * {chartkey, rate, ok, dan, name, family, tiles, error}. */
+static int
+LuaFunc_CompDanRequest(lua_State* L)
+{
+	const std::string chartkey = SArg(1);
+	const double rate = lua_isnumber(L, 2) ? lua_tonumber(L, 2) : 1.0;
+	auto* steps = LoadDanCalc() && requestFn != nullptr
+					? SONGMAN->GetStepsByChartkey(chartkey)
+					: nullptr;
+	if (steps == nullptr) {
+		lua_pushboolean(L, 0);
+		return 1;
+	}
+	const auto text = ChartToOsu(*steps);
+	if (GAMESTATE == nullptr || GAMESTATE->m_pCurSteps != steps)
+		steps->Compress();
+	const auto id = nextDanId++;
+	pendingDans[id] = { chartkey, rate };
+	lua_pushboolean(L, requestFn(id, text.c_str(), rate, DAN_OD) != 0 ? 1 : 0);
+	return 1;
+}
+
+static int
+LuaFunc_CompDanPoll(lua_State* L)
+{
+	lua_newtable(L);
+	if (pollFn == nullptr)
+		return 1;
+	CompDanAsyncResult results[32];
+	const auto n = pollFn(results, 32);
+	int index = 1;
+	for (size_t i = 0; i < n; ++i) {
+		auto it = pendingDans.find(results[i].id);
+		if (it == pendingDans.end())
+			continue;
+		const auto& r = results[i].result;
+		lua_newtable(L);
+		lua_pushstring(L, it->second.first.c_str());
+		lua_setfield(L, -2, "chartkey");
+		lua_pushnumber(L, it->second.second);
+		lua_setfield(L, -2, "rate");
+		lua_pushboolean(L, r.ok);
+		lua_setfield(L, -2, "ok");
+		lua_pushnumber(L, r.raw_dan);
+		lua_setfield(L, -2, "dan");
+		lua_pushstring(L, r.display_name);
+		lua_setfield(L, -2, "name");
+		lua_pushstring(L, r.family == 1 ? "ln" : "rice");
+		lua_setfield(L, -2, "family");
+		lua_pushstring(L, r.tiles);
+		lua_setfield(L, -2, "tiles");
+		lua_pushstring(L, r.error);
+		lua_setfield(L, -2, "error");
+		lua_rawseti(L, -2, index++);
+		pendingDans.erase(it);
+	}
+	return 1;
+}
+
 /* CompDanAvailable() -> true when comp_native.dll is present and matches */
 static int
 LuaFunc_CompDanAvailable(lua_State* L)
@@ -455,6 +533,8 @@ static void
 LuaFunc_Register_CompDan(lua_State* L)
 {
 	lua_register(L, "CompPickAvatar", LuaFunc_CompPickAvatar);
+	lua_register(L, "CompDanRequest", LuaFunc_CompDanRequest);
+	lua_register(L, "CompDanPoll", LuaFunc_CompDanPoll);
 	lua_register(L, "CompAddAvatarFile", LuaFunc_CompAddAvatarFile);
 	lua_register(L, "CompChartAsOsu", LuaFunc_CompChartAsOsu);
 	lua_register(L, "CompForgetImportCache", LuaFunc_CompForgetImportCache);
