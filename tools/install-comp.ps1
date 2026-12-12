@@ -60,6 +60,8 @@ New-Item -ItemType Directory -Force -Path $programDest | Out-Null
 Get-ChildItem (Join-Path $repo "Program") -File |
     Where-Object { $_.Extension -in ".exe", ".dll" -and $_.Name -notlike "Etterna*" } |
     ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $programDest -Force }
+# comp_dan.dll was renamed to comp_native.dll in 0.2.0
+Remove-Item -LiteralPath (Join-Path $programDest "comp_dan.dll") -ErrorAction SilentlyContinue
 
 # 2. Game data folders (stock content only, from the repository)
 $dataFolders = "Announcers", "Assets", "BGAnimations", "BackgroundEffects",

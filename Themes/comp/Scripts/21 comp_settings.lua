@@ -330,14 +330,59 @@ local function refreshPanelData()
 end
 COMP.refreshSettingsPanel = refreshPanelData
 
+local function elementOptions()
+    local out = {}
+    for _, el in ipairs(COMP.elements.LIST) do
+        out[#out + 1] = {
+            Name = el.display,
+            DisplayName = el.display,
+            Type = "SingleChoice",
+            Explanation = el.explanation .. " Move it in Customize Playfield.",
+            Directions = {
+                Toggle = function() COMP.elements.setEnabled(el.name, not COMP.elements.enabled(el.name)) end,
+            },
+            ChoiceIndexGetter = function() return COMP.elements.enabled(el.name) and "On" or "Off" end,
+        }
+    end
+    return out
+end
+
+local function openScreen(name)
+    SCREENMAN:set_input_redirected(PLAYER_1, false)
+    SCREENMAN:SetNewScreen(name)
+end
+
+local function extraOptions()
+    return {
+        {
+            Name = "Discord Rich Presence",
+            DisplayName = "Discord Rich Presence",
+            Type = "Button",
+            Explanation = "Choose what Discord shows while you play: map, rate, MSD, dans, your own text. With a live preview.",
+            Choices = {{Name = "Customize", ChosenFunction = function() openScreen("ScreenCompDiscord") end}},
+        },
+        {
+            Name = "Import Maps",
+            DisplayName = "Import Maps",
+            Type = "Button",
+            Explanation = "Find mania maps from osu!lazer, osu! and Quaver on this PC and add them as packs named after each game.",
+            Choices = {{Name = "Import", ChosenFunction = function() openScreen("ScreenCompImport") end}},
+        },
+    }
+end
+
 function COMP.extendSettings(optionDefs, pageCategoryLists, pageNames, translations, optionData)
     panelData = optionData
     optionDefs["Playfield Presets"] = presetOptions()
     optionDefs["comp Appearance"] = accentOptions()
-    pageCategoryLists["Presets"] = {"Playfield Presets", "comp Appearance"}
+    optionDefs["comp Extras"] = extraOptions()
+    optionDefs["comp Playfield"] = elementOptions()
+    pageCategoryLists["Presets"] = {"Playfield Presets", "comp Playfield", "comp Appearance", "comp Extras"}
     -- right after Player, so it's easy to find
     table.insert(pageNames, 2, "Presets")
     translations["PageNamePresets"] = THEME:GetString("Settings", "PageNamePresets")
     translations["CategoryPlayfield Presets"] = THEME:GetString("Settings", "CategoryPlayfield Presets")
     translations["Categorycomp Appearance"] = THEME:GetString("Settings", "CategoryComp Appearance")
+    translations["Categorycomp Extras"] = THEME:GetString("Settings", "CategoryComp Extras")
+    translations["Categorycomp Playfield"] = THEME:GetString("Settings", "CategoryComp Playfield")
 end

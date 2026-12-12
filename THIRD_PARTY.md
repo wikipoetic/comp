@@ -16,10 +16,12 @@ below (and in the release zip under `Licenses/`).
 
 | Component | Licence | Where |
 | --- | --- | --- |
-| mania-tracker `dan-calc` and `prism` crates (`aleju03/mania-tracker`) | MIT | `extern/mania-tracker` (vendored unchanged, see `VENDORED.md`); built into `comp_dan.dll` |
+| mania-tracker `dan-calc` and `prism` crates (`aleju03/mania-tracker`) | MIT | `extern/mania-tracker` (vendored unchanged, see `VENDORED.md`); built into `comp_native.dll` |
 | LeoBlack's dan estimators (part of dan-calc) | MIT | `extern/mania-tracker/algorithms/dan-calc/LICENSE-LEOBLACK` |
 | MinaCalc sources inside dan-calc's `native` build | MIT (Etterna) | `extern/mania-tracker/algorithms/dan-calc/crates/leoblack-ett/native/LICENSE-ETTERNA` |
 | `cc` (Rust build dependency, build time only) | MIT / Apache 2.0 | crates.io |
+
+| mania-tracker dan badge art (`public/images/dans/reform`, `ln`) | MIT | rendered to PNG by `tools/dans/render-dan-badges.py` into `Themes/comp/Graphics/dans` |
 
 comp's clear credit, tile and headline rules are a port of mania-tracker's
 `algorithms/player/dan-credit.ts` and `dan-clears.ts` (MIT).
@@ -58,7 +60,7 @@ every change comp makes.
 | --- | --- |
 | FFmpeg (`avcodec`, `avformat`, `avutil`, `swscale` DLLs) | LGPL 2.1+ (see ffmpeg.org/legal.html) |
 | Discord Social SDK (`discord_partner_sdk.dll`) | Discord's SDK terms; see `extern/discord/License-Notices.txt` |
-| `comp_dan.dll` | MIT (comp, mania-tracker, Etterna's MinaCalc) |
+| `comp_native.dll` | MIT (comp, mania-tracker, Etterna's MinaCalc) |
 
 ## Fonts
 

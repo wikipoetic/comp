@@ -93,5 +93,5 @@
 # comp release output
 /dist
 
-# comp-dan build output
-/extern/comp-dan/target
+# comp-native build output
+/extern/comp-native/target

@@ -18,6 +18,8 @@
 #include "NoteSkinManager.h"
 #include "Etterna/Models/Misc/PlayerState.h"
 #include "ProfileManager.h"
+#include "Etterna/Singletons/LuaManager.h"
+#include "Etterna/Singletons/GameManager.h"
 #include "ScreenManager.h"
 #include "Etterna/Screen/Others/Screen.h"
 #include "Etterna/Models/Songs/Song.h"
@@ -1411,11 +1413,127 @@ GameState::discordInit()
 #endif
 }
 
+// comp: the presence text comes from the theme (CompDiscordPresence in
+// Lua), which fills the player's own templates. It gets the facts below
+// plus the built-in text as defaults; on any error the defaults are used.
+struct DiscordText
+{
+	std::string details;
+	std::string state;
+	std::string largeText;
+	bool timer = true;
+};
+
+static void
+discordLuaPresence(const std::string& context,
+				   const std::string& screen,
+				   DiscordText& text,
+				   float wife)
+{
+	if (LUA == nullptr)
+		return;
+	Lua* L = LUA->Get();
+	lua_getglobal(L, "CompDiscordPresence");
+	if (!lua_isfunction(L, -1)) {
+		lua_pop(L, 1);
+		LUA->Release(L);
+		return;
+	}
+	lua_newtable(L);
+	auto setString = [&](const char* k, const std::string& v) {
+		lua_pushstring(L, v.c_str());
+		lua_setfield(L, -2, k);
+	};
+	auto setNumber = [&](const char* k, double v) {
+		lua_pushnumber(L, v);
+		lua_setfield(L, -2, k);
+	};
+	setString("context", context);
+	setString("screen", screen);
+	setString("details", text.details);
+	setString("state", text.state);
+	setString("largeText", text.largeText);
+	if (GAMESTATE != nullptr) {
+		const auto rate = GAMESTATE->m_SongOptions.GetCurrent().m_fMusicRate;
+		setNumber("rate", rate);
+		if (const auto* song = GAMESTATE->m_pCurSong.Get()) {
+			setString("title", song->GetDisplayFullTitle());
+			setString("artist", song->GetDisplayArtist());
+			setString("pack", song->m_sGroupName);
+		}
+		if (const auto* steps = GAMESTATE->m_pCurSteps.Get()) {
+			setString("chartkey", steps->GetChartKey());
+			setString("difficulty", DifficultyToString(steps->GetDifficulty()));
+			setNumber("msd", steps->GetMSD(rate, Skill_Overall));
+			auto top = Skill_Overall;
+			auto topValue = -1.F;
+			FOREACH_ENUM(Skillset, ss)
+			{
+				if (ss == Skill_Overall)
+					continue;
+				const auto v = steps->GetMSD(rate, ss);
+				if (v > topValue) {
+					topValue = v;
+					top = ss;
+				}
+			}
+			if (topValue > 0.F)
+				setString("skill", SkillsetToString(top));
+			setNumber("keys", GAMEMAN->GetStepsTypeInfo(steps->m_StepsType).iNumTracks);
+		}
+	}
+	if (PROFILEMAN != nullptr && PROFILEMAN->GetProfile(PLAYER_1) != nullptr) {
+		const auto* profile = PROFILEMAN->GetProfile(PLAYER_1);
+		setString("name", profile->m_sDisplayName);
+		setNumber("rating", profile->m_fPlayerRating);
+	}
+	if (wife > -50.F)
+		setNumber("wife", wife);
+
+	if (lua_pcall(L, 1, 1, 0) != 0) {
+		Locator::getLogger()->warn("CompDiscordPresence failed: {}",
+								   lua_tostring(L, -1));
+		lua_pop(L, 1);
+		LUA->Release(L);
+		return;
+	}
+	if (lua_istable(L, -1)) {
+		auto getString = [&](const char* k, std::string& out) {
+			lua_getfield(L, -1, k);
+			if (lua_isstring(L, -1))
+				out = lua_tostring(L, -1);
+			lua_pop(L, 1);
+		};
+		getString("details", text.details);
+		getString("state", text.state);
+		getString("largeText", text.largeText);
+		lua_getfield(L, -1, "timer");
+		if (lua_isboolean(L, -1))
+			text.timer = lua_toboolean(L, -1) != 0;
+		lua_pop(L, 1);
+	}
+	lua_pop(L, 1);
+	LUA->Release(L);
+}
+
+static std::string
+discordFit(std::string s, const char* fallback)
+{
+	// Discord wants 2 to 128 characters
+	if (s.size() > 128)
+		s = s.substr(0, 125) + "...";
+	if (s.size() < 2)
+		s = fallback;
+	return s;
+}
+
 void
 GameState::updateDiscordPresence(const std::string& details,
 								 const std::string& state,
 								 const uint64_t startTime,
-								 const uint64_t endTime)
+								 const uint64_t endTime,
+								 const std::string& context,
+								 float wife)
 {
 #ifdef SUPPORT_DISCORD_SDK
 	Locator::getLogger()->info("Updating Discord Rich Presence (Gameplay/Eval)");
@@ -1436,26 +1554,35 @@ GameState::updateDiscordPresence(const std::string& details,
 		largeImageTextCpy = CommonMetrics::WINDOW_TITLE.GetValue().substr(0, 127);
 	}
 
-	std::string stateCpy = state;
-	if (state.size() < 2 || state.size() > 128) {
-		stateCpy = "Unknown";
-	}
+	DiscordText text{ details, state, largeImageTextCpy, true };
+	std::string screenName;
+	if (SCREENMAN && SCREENMAN->GetTopScreen())
+		screenName = SCREENMAN->GetTopScreen()->GetName();
+	discordLuaPresence(context, screenName, text, wife);
+	const auto detailsCpy = discordFit(text.details, "Playing");
+	const auto stateCpy = discordFit(text.state, "Unknown");
+	const auto largeCpy = discordFit(text.largeText, "comp");
 
 	discordpp::ActivityTimestamps ts;
-	ts.SetEnd(endTime);
-	if (startTime > 0)
-		ts.SetStart(startTime);
+	if (text.timer) {
+		// gameplay counts down to the chart's end; results count up
+		if (context == "gameplay")
+			ts.SetEnd(endTime);
+		if (startTime > 0)
+			ts.SetStart(startTime);
+	}
 
 	discordpp::ActivityAssets assets;
 	assets.SetLargeImage(DISCORD_LARGE_IMAGE);
-	assets.SetLargeText(largeImageTextCpy.c_str());
+	assets.SetLargeText(largeCpy.c_str());
 
 	discordpp::Activity activity;
 	activity.SetType(discordpp::ActivityTypes::Playing);
 	activity.SetName("comp");
-	activity.SetDetails(details.c_str());
+	activity.SetDetails(detailsCpy.c_str());
 	activity.SetState(stateCpy.c_str());
-	activity.SetTimestamps(ts);
+	if (text.timer)
+		activity.SetTimestamps(ts);
 	activity.SetAssets(assets);
 
 	discordRpcQueue(activity);
@@ -1552,19 +1679,19 @@ GameState::updateDiscordPresenceMenu()
 		screenName = SCREENMAN->GetTopScreen()->GetName().c_str();
 	}
 
+	std::string menuDetails = "In the menus";
+	std::string menuContext = "menu";
 	if (screenName.empty()) {
-		activity.SetDetails("Loading game...");
-		//activity.SetState(fmt::format("", screenName));
-	} else {
-		if (screenName.find("SelectMusic") != std::string::npos) {
-			activity.SetDetails("Choosing a song");
-		} else if (screenName.find("Options") != std::string::npos) {
-			activity.SetDetails("In the options");
-		} else if (screenName.find("Evaluation") != std::string::npos) {
-			activity.SetDetails("Looking at results");
-		} else {
-			activity.SetDetails("In the menus");
-		}
+		menuDetails = "Loading game...";
+		menuContext = "loading";
+	} else if (screenName.find("SelectMusic") != std::string::npos) {
+		menuDetails = "Choosing a song";
+		menuContext = "select";
+	} else if (screenName.find("Options") != std::string::npos) {
+		menuDetails = "In the options";
+	} else if (screenName.find("Evaluation") != std::string::npos) {
+		// the results screen sends its own presence
+		return;
 	}
 
 	if ((setLargeImageTxt && largeImageTextCpy.size() > 128) ||
@@ -1581,9 +1708,23 @@ GameState::updateDiscordPresenceMenu()
 		}
 	}
 
+	DiscordText text{ menuDetails, "", largeImageTextCpy, false };
+	discordLuaPresence(menuContext, screenName, text, -100.F);
+	activity.SetDetails(discordFit(text.details, "In the menus").c_str());
+	if (text.state.size() >= 2)
+		activity.SetState(discordFit(text.state, "").c_str());
+	if (text.timer) {
+		static const uint64_t sessionStart =
+		  std::chrono::system_clock::now().time_since_epoch() /
+		  std::chrono::milliseconds(1);
+		discordpp::ActivityTimestamps ts;
+		ts.SetStart(sessionStart);
+		activity.SetTimestamps(ts);
+	}
+
 	discordpp::ActivityAssets assets;
 	assets.SetLargeImage(DISCORD_LARGE_IMAGE);
-	assets.SetLargeText(largeImageTextCpy.c_str());
+	assets.SetLargeText(discordFit(text.largeText, "comp").c_str());
 	activity.SetName("comp");
 	activity.SetAssets(assets);
 
@@ -2115,6 +2256,12 @@ class LunaGameState : public Luna<GameState>
 
 	DEFINE_METHOD(GetEtternaVersion, GetEtternaVersion())
 	DEFINE_METHOD(IsPracticeMode, IsPracticeMode())
+	// comp: re-send the menu presence (after the player edits its templates)
+	static int RefreshDiscordPresence(T* p, lua_State* L)
+	{
+		p->updateDiscordPresenceMenu();
+		COMMON_RETURN_SELF;
+	}
 	LunaGameState()
 	{
 		ADD_METHOD(SetAutoplay);
@@ -2200,6 +2347,7 @@ class LunaGameState : public Luna<GameState>
 		ADD_METHOD(IsPaused);
 		ADD_METHOD(GetGameplayMode);
 		ADD_METHOD(IsPracticeMode);
+		ADD_METHOD(RefreshDiscordPresence);
 		ADD_METHOD(SetPracticeMode);
 		ADD_METHOD(GetTimingScales);
 		ADD_METHOD(GetPreferredStepsType);

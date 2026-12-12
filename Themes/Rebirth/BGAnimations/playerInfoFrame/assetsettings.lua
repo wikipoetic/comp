@@ -828,6 +828,22 @@ local function assetList()
                     page = 1
                 end,
             },
+            {   -- comp: add an avatar from anywhere on the PC (file picker)
+                Name = "addAvatar",
+                Type = "Tap",
+                Display = {"+ Add from file"},
+                IndexGetter = function() return 1 end,
+                Condition = function() return CompPickAvatar ~= nil and assetTypes[curType] == "avatar" end,
+                TapFunction = function()
+                    local name = CompPickAvatar()
+                    if name == nil then return end
+                    -- use it right away and show it in the grid
+                    local path = assetFolders.avatar .. name
+                    setAssetsByType("avatar", GUID, path)
+                    MESSAGEMAN:Broadcast("AvatarChanged")
+                    co = coroutine.create(updateImages)
+                end,
+            },
         }
 
         local function createChoice(i)

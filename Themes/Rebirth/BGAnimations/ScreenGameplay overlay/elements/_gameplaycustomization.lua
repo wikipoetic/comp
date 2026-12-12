@@ -42,6 +42,9 @@ local translations = {
     PlayerInfo = THEME:GetString("ScreenGameplay", "PlayerInfo"),
     Screen = THEME:GetString("ScreenGameplay", "Screen"),
     TargetTracker = THEME:GetString("ScreenGameplay", "TargetTracker"),
+    -- comp elements
+    CompChartDan = "Chart Dan",
+    CompPlayerStats = "Player Stats",
 }
 
 local uiBGAlpha = 0.6

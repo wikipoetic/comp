@@ -175,4 +175,9 @@ if playerConfig:get_data().TargetTracker then
     t[#t+1] = LoadActor("targettracker")
 end
 
+-- comp: its own elements (chart dan, player stats)
+if COMP ~= nil and COMP.gameplayElements ~= nil then
+    COMP.gameplayElements(t)
+end
+
 return t

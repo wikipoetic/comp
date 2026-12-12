@@ -195,22 +195,22 @@ add_subdirectory(src/Core)
 get_target_property(sources Etterna SOURCES)
 source_group(TREE ${CMAKE_SOURCE_DIR} PREFIX "Etterna" FILES ${sources})
 
-# comp: dan-calc (mania-tracker, Rust) as comp_dan.dll next to comp.exe.
-# Optional: without cargo the game builds and runs, and the dan estimate
-# reports that dan-calc is unavailable.
+# comp: comp_native.dll next to comp.exe (Rust: mania-tracker's dan-calc and
+# the map importer). Optional: without cargo the game builds and runs; the
+# dan estimate and the importer then say they are unavailable.
 if(WIN32)
     find_program(COMP_CARGO cargo HINTS "$ENV{USERPROFILE}/.cargo/bin" "$ENV{CARGO_HOME}/bin")
     if(COMP_CARGO)
-        set(COMP_DAN_DIR ${PROJECT_SOURCE_DIR}/extern/comp-dan)
-        add_custom_target(comp_dan ALL
-            COMMAND ${COMP_CARGO} +stable-x86_64-pc-windows-msvc build --release --target-dir ${CMAKE_BINARY_DIR}/comp-dan
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_BINARY_DIR}/comp-dan/release/comp_dan.dll ${PROJECT_SOURCE_DIR}/Program/comp_dan.dll
+        set(COMP_DAN_DIR ${PROJECT_SOURCE_DIR}/extern/comp-native)
+        add_custom_target(comp_native ALL
+            COMMAND ${COMP_CARGO} +stable-x86_64-pc-windows-msvc build --release --target-dir ${CMAKE_BINARY_DIR}/comp-native
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_BINARY_DIR}/comp-native/release/comp_native.dll ${PROJECT_SOURCE_DIR}/Program/comp_native.dll
             WORKING_DIRECTORY ${COMP_DAN_DIR}
-            COMMENT "Building comp_dan.dll (mania-tracker dan-calc)"
+            COMMENT "Building comp_native.dll (dan-calc, map importer)"
             VERBATIM)
-        add_dependencies(Etterna comp_dan)
+        add_dependencies(Etterna comp_native)
     else()
-        message(WARNING "cargo not found: comp_dan.dll (dan estimate) will not be built")
+        message(WARNING "cargo not found: comp_native.dll (dan estimate, map importer) will not be built")
     endif()
 endif()
 

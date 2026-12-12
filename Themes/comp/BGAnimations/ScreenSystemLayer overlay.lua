@@ -36,7 +36,21 @@ t[#t + 1] = Def.ActorFrame {
             if warmAcc < 0.3 then return end
             warmAcc = 0
             local top = SCREENMAN:GetTopScreen()
-            if top == nil or COMP.dans == nil then return end
+            if top == nil then return end
+            -- a finished map import: load the new songs (not mid-song)
+            if COMP.importPending and CompImportStatus then
+                local st = CompImportStatus()
+                local name = top:GetName()
+                if st and st.finished and not name:find("Gameplay") then
+                    COMP.importPending = false
+                    if st.imported > 0 then
+                        SONGMAN:DifferentialReload()
+                        SCREENMAN:SystemMessage(string.format("Imported %d sets (%d charts)", st.imported, st.charts))
+                    end
+                    COMP.importReloaded = true
+                end
+            end
+            if COMP.dans == nil then return end
             local name = top:GetName()
             if name ~= "ScreenSelectMusic" and name ~= "ScreenTitleMenu" and name ~= "ScreenCompStats" then return end
             if PROFILEMAN:GetProfile(PLAYER_1) == nil then return end

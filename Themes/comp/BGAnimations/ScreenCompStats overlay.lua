@@ -228,24 +228,29 @@ local ry = headerH + pad
 local danH = H * 0.13
 t[#t + 1] = box(rightX, ry, rightW, danH)
 t[#t + 1] = label {x = rightX + pad * 0.5, y = ry + pad * 0.6, text = "Dan estimate (4K Reform)"}
--- dan badge: the comp "c" with the dan in the accent colour
-local badge = danH * 0.5
+-- dan badge: the badge art for the player's dan (comp logo until there is one)
+local badge = danH * 0.62
+-- room for the widest badge (tier marks widen it to about 1.3x)
+local badgeSlot = badge * 1.35
 local danEstimate = COMP.dans and COMP.dans.estimate() or {}
+local badgeFile = danEstimate.dan and COMP.dans.badgePath(danEstimate.dan, danEstimate.family) or nil
 t[#t + 1] = Def.Sprite {
-    Texture = THEME:GetPathG("", "comp logo"),
+    Texture = badgeFile or THEME:GetPathG("", "comp logo"),
     InitCommand = function(self)
-        self:halign(0):valign(0.5):xy(rightX + pad * 0.5, ry + danH * 0.62):zoomto(badge, badge)
-        self:diffusealpha(danEstimate.dan and 1 or 0.25)
+        self:halign(0):valign(0.5):xy(rightX + pad * 0.5, ry + danH * 0.6)
+        -- badges keep their height; tier marks make some of them wider
+        self:zoom(badge / self:GetHeight())
+        self:diffusealpha(badgeFile and 1 or 0.25)
     end,
 }
 t[#t + 1] = label {
-    font = "Common Large", x = rightX + pad * 0.5 + badge * 1.1, y = ry + danH * 0.45, zoom = 0.4,
+    font = "Common Large", x = rightX + pad * 0.8 + badgeSlot, y = ry + danH * 0.45, zoom = 0.4,
     text = danEstimate.dan and COMP.dans.name(danEstimate.dan) or "",
     init = function(self) self:diffuse(accent()) end, accent = true,
 }
 t[#t + 1] = label {
-    x = rightX + pad * 0.5 + badge * 1.1, y = ry + danH * 0.75, zoom = textZoom * 0.75, dim = true,
-    maxwidth = rightW - pad - badge * 1.1,
+    x = rightX + pad * 0.8 + badgeSlot, y = ry + danH * 0.75, zoom = textZoom * 0.75, dim = true,
+    maxwidth = rightW - pad * 1.3 - badgeSlot,
     init = function(self)
         if COMP.dans ~= nil and COMP.dans.summaryText ~= nil then
             local summary = COMP.dans.summaryText()

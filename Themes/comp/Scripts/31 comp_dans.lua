@@ -1,6 +1,6 @@
 -- comp dan estimate (osu!mania 4K Reform scale), estimate only.
 --
--- Chart dans come from mania-tracker's dan-calc (extern/comp-dan, MIT) via
+-- Chart dans come from mania-tracker's dan-calc (extern/comp-native, MIT) via
 -- CompDanEstimate. The player side is a port of mania-tracker's
 -- algorithms/player/dan-credit.ts and dan-clears.ts for 4K:
 --
@@ -286,7 +286,7 @@ end
 function D.summaryText()
     local e = D.estimate()
     if not e.available then
-        return "The dan calculator (comp_dan.dll) is missing from the Program folder."
+        return "The dan calculator (comp_native.dll) is missing from the Program folder."
     end
     local pending = (e.pending or 0) > 0 and string.format("   (%d plays waiting for chart dans)", e.pending) or ""
     if e.dan == nil then
@@ -357,3 +357,22 @@ end
 
 -- new plays can need new chart dans: look again
 function D.resetWarmup() queue = {} end
+
+-- the dan badge picture (mania-tracker's art, Graphics/dans): "7+" ->
+-- reform/7-mid-high.png, LN 12 -> ln/12.png
+local BADGE_LEVELS = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "10",
+    "alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota", "kappa"}
+local BADGE_TIERS = {["--"] = "-low", ["-"] = "-mid-low", [""] = "", ["+"] = "-mid-high", ["++"] = "-high"}
+function D.badgePath(dan, family)
+    if dan == nil then return nil end
+    local maxLevel = family == "ln" and 17 or #BADGE_LEVELS
+    local level = math.min(maxLevel, math.max(1, math.floor(dan + 0.5)))
+    local variant = D.name(dan, family):match("([+-]*)$") or ""
+    local file
+    if family == "ln" then
+        file = "dans/ln/" .. level .. BADGE_TIERS[variant]
+    else
+        file = "dans/reform/" .. BADGE_LEVELS[level] .. BADGE_TIERS[variant]
+    end
+    return THEME:GetPathG("", file)
+end

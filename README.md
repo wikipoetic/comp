@@ -20,7 +20,17 @@ comp is an offline fork of [Etterna](https://github.com/etternagame/etterna)
   any resolution).
 - **Responsive**: 4:3 to 32:9, and a resizable window that lays the menus out
   again when you drag its edge.
-- **Discord Rich Presence** with the chart, rate, MSD and skillset.
+- **Discord Rich Presence you design**: pick what Discord shows (map name,
+  rate, MSD, the chart's dan, your dan, rating, score, your own text) for
+  playing, results, song select and menus, with a live preview.
+- **Map import**: one button finds the mania maps of osu!lazer, osu! and
+  Quaver on your PC and adds them as packs named after each game. The other
+  games' files are only read.
+- **Dan badges**: your dan shows with its real badge on the stats page, and
+  optional playfield elements show the chart's dan and your dan, rating and
+  the chart's MSD during play.
+- **Avatars from anywhere**: "+ Add from file" on the avatar page picks an
+  image with the normal file dialog.
 
 comp is fully offline: no accounts, no online leaderboards, no multiplayer,
 no uploads. Pack and chart downloads still work.
@@ -56,7 +66,8 @@ copied.
 | Where | What |
 | --- | --- |
 | Song select, stats icon or **Ctrl+6** | Stats page. Left/Right: day/week/month. Up/Down: skillset. **1** CSV, **2** JSON, **3** HTML report (saved to `Save/comp_exports`). |
-| Song select, settings icon, **Presets** page | Playfield presets, accent colour, skin (Default/Christmas), snow in gameplay, auto Christmas in December. |
+| Song select, settings icon, **Presets** page | Playfield presets, the Chart Dan and Player Stats playfield elements, accent colour, skin (Default/Christmas), snow in gameplay, auto Christmas in December, **Discord Rich Presence** and **Import Maps**. |
+| Song select, your avatar, **Avatar** page | **+ Add from file** copies a picture of your choice into `Assets/Avatars` and uses it. |
 | Results screen, bottom strip | Rating change, the skillset that moved most, your best on this chart and rate, dan change. |
 
 Your stats live in `Save/LocalProfiles/<profile>/comp_stats.db` (SQLite).
@@ -66,7 +77,7 @@ page.
 ### How the dan estimate works
 
 Chart dans come from [mania-tracker](https://github.com/aleju03/mania-tracker)'s
-`dan-calc` (built into `Program\comp_dan.dll`, with Etterna's MinaCalc
+`dan-calc` (built into `Program\comp_native.dll`, with Etterna's MinaCalc
 running natively). Each 4K clear gets credit: the chart's dan, adjusted by
 your accuracy against mania-tracker's bar (96% osu! accuracy for rice, 97%
 for LN). comp converts your Wife3 J4 to osu! accuracy with a timing-simulation
@@ -82,7 +93,7 @@ Like Etterna: Windows, Visual Studio 2022 or newer with C++, CMake, the
 DirectX SDK and OpenSSL. See [Docs/Building.md](Docs/Building.md). For the dan
 estimate, also Rust with the MSVC toolchain
 (`rustup toolchain install stable-x86_64-pc-windows-msvc`); CMake builds
-`comp_dan.dll` when it finds `cargo`.
+`comp_native.dll` when it finds `cargo`.
 
 ```powershell
 cmake -S . -B build -G "Visual Studio 18 2026" -A x64 -DWITH_CRASHPAD=OFF

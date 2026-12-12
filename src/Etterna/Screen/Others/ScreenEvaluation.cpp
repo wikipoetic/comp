@@ -160,18 +160,19 @@ ScreenEvaluation::TriggerDiscordRPC()
 	uint64_t endTime = startTime;
 
 	auto state = GAMESTATE->DiscordChartLine();
+	auto wife = -100.F;
 	if (GAMESTATE->m_pCurSteps != nullptr) {
 		auto* score = SCOREMAN->GetMostRecentScore();
 		if (score != nullptr) {
-			const auto wife = PREFSMAN->m_bSortBySSRNorm
-								? score->GetSSRNormPercent()
-								: score->GetWifeScore();
+			wife = PREFSMAN->m_bSortBySSRNorm ? score->GetSSRNormPercent()
+											  : score->GetWifeScore();
 			state = fmt::format(
 			  "{} \xC2\xB7 {:.2f}%", state, floorf(wife * 10000.F) / 100.F);
 		}
 	}
 
-	GAMESTATE->updateDiscordPresence(details, state, startTime, endTime);
+	GAMESTATE->updateDiscordPresence(
+	  details, state, startTime, endTime, "results", wife);
 }
 
 bool

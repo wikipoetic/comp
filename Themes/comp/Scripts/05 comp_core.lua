@@ -229,6 +229,23 @@ compConfig = create_setting("compConfig", "compConfig.lua", {
     Skin = "Default", -- see 07 comp_skin.lua
     SnowInGameplay = false,
     ChristmasInDecember = false,
+    -- Discord Rich Presence (see 32 comp_discord.lua); every key must be here
+    Discord = {
+        gameplay = {details = "{title} - {artist}", state = "{rate} · {msd} MSD · {chartdan} · {skill}"},
+        results = {details = "Results: {title}", state = "{wife} · {rate} · {msd} MSD · {chartdan}"},
+        select = {details = "Choosing a song", state = "{dan} · {rating}"},
+        menu = {details = "In the menus", state = "{custom}"},
+        largeText = "{name} · {rating} · {dan}",
+        CustomText = "",
+        ShowMap = true,
+        ShowRate = true,
+        ShowMSD = true,
+        ShowChartDan = true,
+        ShowDan = true,
+        ShowRating = true,
+        ShowScore = true,
+        Timer = true,
+    },
 }, -1)
 compConfig:load()
 

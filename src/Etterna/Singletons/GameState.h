@@ -327,7 +327,9 @@ class GameState
 	void updateDiscordPresence(const std::string& details,
 							   const std::string& state,
 							   const uint64_t startTime,
-							   const uint64_t endTime);
+							   const uint64_t endTime,
+							   const std::string& context = "gameplay",
+							   float wife = -100.F);
 	void updateDiscordPresenceMenu();
 	// "<prefix>Title - Artist"
 	std::string DiscordSongLine(const std::string& prefix = "") const;
