@@ -167,7 +167,7 @@ END
 
 // Icon with lowest ID value placed first to ensure application icon
 // remains consistent on all systems.
-IDI_ICON                ICON                    "Etterna.ICO"
+IDI_ICON                ICON                    "comp.ico"
 
 IDI_ICON1               ICON                    "smzip.ico"
 
@@ -194,13 +194,13 @@ BEGIN
     BEGIN
         BLOCK "040904b0"
         BEGIN
-            VALUE "CompanyName", "Etterna Team \n http://etternaonline.com/"
-            VALUE "FileDescription", "Etterna"
+            VALUE "CompanyName", "comp (fork of Etterna)"
+            VALUE "FileDescription", "comp"
             VALUE "FileVersion", "0, 0, 6, 0"
-            VALUE "InternalName", "Etterna"
+            VALUE "InternalName", "comp"
             VALUE "LegalCopyright", "Copyright ? 2016-2018"
-            VALUE "OriginalFilename", "Etterna.exe"
-            VALUE "ProductName", "Etterna"
+            VALUE "OriginalFilename", "comp.exe"
+            VALUE "ProductName", "comp"
             VALUE "ProductVersion", "0, 0, 6, 0"
         END
     END

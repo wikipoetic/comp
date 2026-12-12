@@ -24,6 +24,10 @@ project(Etterna
         HOMEPAGE_URL https://github.com/etternagame/etterna/
         LANGUAGES C CXX ASM)
 
+# comp branding. PROJECT_VERSION stays the Etterna version comp is based on.
+set(COMP_APP_TITLE "comp")
+set(COMP_VERSION "0.1.0")
+
 ## CMake and Compiler Setup
 set(CMAKE_CXX_STANDARD 20)                                      # Minimum C++ Version
 set(CMAKE_CXX_EXTENSIONS OFF)                                   # True if compiler extensions are necessary. (Changes -std flag)
@@ -60,13 +64,14 @@ endif()
 ### Set a different name for each output binary depending on what build configuration is.
 ### Usually it is separated by directory, but since we have the same directory for every
 ### binary, we need to rename the binary. We don't rename if we are compiling on CI,
-### as we want the executable to be "Etterna" regardless of which version is deployed.
+### as we want the executable to be "comp" regardless of which version is deployed.
+set_target_properties(Etterna PROPERTIES OUTPUT_NAME "comp")
 if(NOT DEFINED ENV{CI})
     set_target_properties(Etterna PROPERTIES
-            RUNTIME_OUTPUT_NAME_DEBUG "Etterna-debug"
-            RUNTIME_OUTPUT_NAME_RELEASE "Etterna"
-            RUNTIME_OUTPUT_NAME_MINSIZEREL "Etterna-MinSizeRelease"
-            RUNTIME_OUTPUT_NAME_RELWITHDEBINFO "Etterna-RelWithDebInfo")
+            RUNTIME_OUTPUT_NAME_DEBUG "comp-debug"
+            RUNTIME_OUTPUT_NAME_RELEASE "comp"
+            RUNTIME_OUTPUT_NAME_MINSIZEREL "comp-MinSizeRelease"
+            RUNTIME_OUTPUT_NAME_RELWITHDEBINFO "comp-RelWithDebInfo")
 endif()
 
 ### macOS and Linux place binary in root directory

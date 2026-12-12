@@ -101,8 +101,6 @@ class ScoreGoal
 	// it as a vacuous goal
 	void CheckVacuity();
 
-	void UploadIfNotVacuous();
-	void ReUploadIfNotVacuous();
 
 	// Vacuous goals will remain in memory for the session but not be written
 	// during save -mina

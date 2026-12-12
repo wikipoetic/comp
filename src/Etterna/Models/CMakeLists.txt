@@ -146,8 +146,7 @@ list(APPEND REST_SRC
 	"Misc/StageStats.cpp"
 	"Misc/TimingData.cpp"
 	"Misc/TimingSegments.cpp"
-	"Misc/TitleSubstitution.cpp"
-	"Misc/RoomWheel.cpp")
+	"Misc/TitleSubstitution.cpp")
 
 list(APPEND REST_HPP
 	"Misc/AdjustSync.h"
@@ -197,16 +196,12 @@ list(APPEND REST_HPP
 	"Misc/ThemeMetric.h"
 	"Misc/TimingData.h"
 	"Misc/TimingSegments.h"
-	"Misc/TitleSubstitution.h"
-	"Misc/RoomWheel.h")
+	"Misc/TitleSubstitution.h")
 
 list(APPEND NETWORK_HPP
-	"Network/NetworkConstants.h"
-	"Network/NetProtocol.h"
-	"Network/ETTProtocol.h")
+	"Network/NetworkConstants.h")
 list(APPEND NETWORK_SRC
-	"Network/NetworkConstants.cpp"
-	"Network/ETTProtocol.cpp")
+	"Network/NetworkConstants.cpp")
 
 list(APPEND ALL_DATA_SRC
   ${FONT_SRC}

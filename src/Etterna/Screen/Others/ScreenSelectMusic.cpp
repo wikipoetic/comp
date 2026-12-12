@@ -250,14 +250,6 @@ ScreenSelectMusic::BeginScreen()
 		SONGMAN->playlistcourse = "";
 	}
 
-	// Update the leaderboard for the file we may have just left
-	// If it was empty, just let the players request it themselves (to prevent a
-	// theme bug)
-	if (GAMESTATE->m_pCurSteps != nullptr &&
-		DLMAN->chartLeaderboards.count(GAMESTATE->m_pCurSteps->GetChartKey()) !=
-		  0)
-		DLMAN->GetChartLeaderboard(GAMESTATE->m_pCurSteps->GetChartKey());
-
 	GAMESTATE->m_bRestartedGameplay = false;
 
 	ScreenWithMenuElements::BeginScreen();
@@ -1805,10 +1797,8 @@ ScreenSelectMusic::ToggleCurrentFavorite()
 
 		if (step->IsFavorited()) {
 			pProfile->AddToFavorites(step->GetChartKey());
-			DLMAN->AddFavorite(step->GetChartKey());
 		} else {
 			pProfile->RemoveFromFavorites(step->GetChartKey());
-			DLMAN->RemoveFavorite(step->GetChartKey());
 		}
 
 		// now update favorites playlist

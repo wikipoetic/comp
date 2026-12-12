@@ -744,21 +744,7 @@ StageStats::FinalizeScores()
 	// determine topscore flag, add score to profile
 	const auto topScore = SCOREMAN->AddScore(hs);
 
-	// upload score
-	if (DLMAN->ShouldUploadScores()) {
-		Locator::getLogger()->info("Uploading score with replaydata");
-
-		// topscore is only set for a score eligible to be uploaded
-		hs.SetTopScore(topScore);
-
-		// initial score upload
-		auto* td = pSteps->GetTimingData();
-		hs.timeStamps = td->ConvertReplayNoteRowsToTimestamps(
-		  m_player.GetNoteRowVector(), hs.GetMusicRate());
-		DLMAN->UploadScoreWithReplayData(&hs);
-		hs.timeStamps.clear();
-		hs.timeStamps.shrink_to_fit();
-	}
+	hs.SetTopScore(topScore);
 
 	// tell multiplayer a score was set
 	if (NSMAN->loggedIn) {
