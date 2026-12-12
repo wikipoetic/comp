@@ -223,8 +223,12 @@ end
 -- settings
 
 -- global (all profiles): Save/comp_settings/compConfig.lua
+-- every key must be listed here: the loader drops keys that aren't
 compConfig = create_setting("compConfig", "compConfig.lua", {
     AccentColor = COMP.DEFAULT_ACCENT,
+    Skin = "Default", -- see 07 comp_skin.lua
+    SnowInGameplay = false,
+    ChristmasInDecember = false,
 }, -1)
 compConfig:load()
 

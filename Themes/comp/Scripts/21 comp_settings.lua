@@ -198,14 +198,14 @@ end
 
 local function accentOptions()
     local function currentChoiceName()
-        local hex = COMP.getAccentHex():upper()
+        local hex = (compConfig:get_data().AccentColor or COMP.DEFAULT_ACCENT):upper()
         for _, c in ipairs(COMP.ACCENT_CHOICES) do
             if c.hex:upper() == hex then return c.name end
         end
         return hex
     end
     local function cycle(direction)
-        local hex = COMP.getAccentHex():upper()
+        local hex = (compConfig:get_data().AccentColor or COMP.DEFAULT_ACCENT):upper()
         local index = 0
         for i, c in ipairs(COMP.ACCENT_CHOICES) do
             if c.hex:upper() == hex then index = i break end
@@ -215,7 +215,52 @@ local function accentOptions()
         if index > #COMP.ACCENT_CHOICES then index = 1 end
         COMP.setAccentHex(COMP.ACCENT_CHOICES[index].hex)
     end
+    local function cycleSkin(direction)
+        local current = compConfig:get_data().Skin
+        local index = 1
+        for i, name in ipairs(COMP.SKIN_ORDER) do
+            if name == current then index = i break end
+        end
+        index = index + direction
+        if index < 1 then index = #COMP.SKIN_ORDER end
+        if index > #COMP.SKIN_ORDER then index = 1 end
+        COMP.setSkin(COMP.SKIN_ORDER[index])
+    end
+    local function onOff(value) return value and "On" or "Off" end
     return {
+        {
+            Name = "Skin",
+            DisplayName = "Skin",
+            Type = "SingleChoice",
+            Explanation = "Christmas: snow falls behind the menus and accents turn white. Your accent colour comes back when you switch to Default.",
+            AssociatedOptions = {"Accent Colour"},
+            Directions = {
+                Left = function() cycleSkin(-1) end,
+                Right = function() cycleSkin(1) end,
+            },
+            ChoiceIndexGetter = function() return compConfig:get_data().Skin end,
+        },
+        {
+            Name = "Snow In Gameplay",
+            DisplayName = "Snow In Gameplay",
+            Type = "SingleChoice",
+            Explanation = "With the Christmas skin, also show snow behind the notefield, dimmed like the song background.",
+            Directions = {
+                Toggle = function() COMP.setSnowInGameplay(not compConfig:get_data().SnowInGameplay) end,
+            },
+            ChoiceIndexGetter = function() return onOff(compConfig:get_data().SnowInGameplay) end,
+        },
+        {
+            Name = "Christmas In December",
+            DisplayName = "Auto Christmas",
+            Type = "SingleChoice",
+            Explanation = "Turn the Christmas skin on by itself from 1 December to 6 January.",
+            AssociatedOptions = {"Accent Colour"},
+            Directions = {
+                Toggle = function() COMP.setChristmasInDecember(not compConfig:get_data().ChristmasInDecember) end,
+            },
+            ChoiceIndexGetter = function() return onOff(compConfig:get_data().ChristmasInDecember) end,
+        },
         {
             Name = "Accent Colour",
             DisplayName = "Accent Colour",
