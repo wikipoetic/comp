@@ -48,7 +48,25 @@ GameState* GAMESTATE = nullptr;
 
 #ifdef SUPPORT_DISCORD_SDK
 discordpp::Client* DISCORD = nullptr;
-static const auto discord_appid = 378543094531883009;
+// comp's Discord application. Overridable in Preferences.ini, e.g. for forks.
+static const char* COMP_DISCORD_APPID = "1581297563666092185";
+static Preference<std::string> DISCORD_APPID("DiscordApplicationId",
+											 COMP_DISCORD_APPID);
+// Rich Presence art asset key, uploaded in the Discord developer portal
+static const char* DISCORD_LARGE_IMAGE = "comp_c";
+
+static uint64_t
+discordAppId()
+{
+	try {
+		return std::stoull(DISCORD_APPID.Get());
+	} catch (...) {
+		Locator::getLogger()->warn(
+		  "DiscordApplicationId '{}' is not a number, using the default",
+		  DISCORD_APPID.Get());
+		return std::stoull(COMP_DISCORD_APPID);
+	}
+}
 static auto discord_thread_running = false;
 std::unique_ptr<std::thread> discord_thread;
 static std::mutex discord_mut;
@@ -1356,7 +1374,7 @@ GameState::discordInit()
 	}
 	Locator::getLogger()->warn("Initializing Discord client");
 	DISCORD = new discordpp::Client;
-	DISCORD->SetApplicationId(discord_appid);
+	DISCORD->SetApplicationId(discordAppId());
 	DISCORD->AddLogCallback(
 	  [](auto msg, auto severity) { Locator::getLogger()->trace("{}", msg); },
 	  discordpp::LoggingSeverity::Verbose);
@@ -1405,7 +1423,7 @@ GameState::updateDiscordPresence(const std::string& details,
 		discordInit();
 	}
 
-	std::string largeImageTextCpy = "Etterna";
+	std::string largeImageTextCpy = "comp";
 	auto setLargeImageTxt = false;
 	if (PROFILEMAN && PROFILEMAN->GetProfile(PLAYER_1)) {
 		const auto& profile = PROFILEMAN->GetProfile(PLAYER_1);
@@ -1429,12 +1447,12 @@ GameState::updateDiscordPresence(const std::string& details,
 		ts.SetStart(startTime);
 
 	discordpp::ActivityAssets assets;
-	assets.SetLargeImage("default");
+	assets.SetLargeImage(DISCORD_LARGE_IMAGE);
 	assets.SetLargeText(largeImageTextCpy.c_str());
 
 	discordpp::Activity activity;
 	activity.SetType(discordpp::ActivityTypes::Playing);
-	activity.SetName("Etterna");
+	activity.SetName("comp");
 	activity.SetDetails(details.c_str());
 	activity.SetState(stateCpy.c_str());
 	activity.SetTimestamps(ts);
@@ -1447,6 +1465,65 @@ GameState::updateDiscordPresence(const std::string& details,
 #endif
 }
 
+// "1.0x", "1.05x", "1.2x"
+static std::string
+discordRate(float rate)
+{
+	auto s = fmt::format("{:.2f}", rate);
+	if (s.back() == '0')
+		s.pop_back();
+	return s + "x";
+}
+
+static std::string
+discordClip(std::string s)
+{
+	if (s.size() > 128)
+		s = s.substr(0, 125) + "...";
+	return s;
+}
+
+std::string
+GameState::DiscordSongLine(const std::string& prefix) const
+{
+	if (m_pCurSong == nullptr)
+		return discordClip(prefix + "Unknown song");
+	const auto& title = m_pCurSong->GetDisplayFullTitle();
+	const auto& artist = m_pCurSong->GetDisplayArtist();
+	if (artist.empty())
+		return discordClip(prefix + title);
+	return discordClip(fmt::format("{}{} - {}", prefix, title, artist));
+}
+
+// "1.1x · 27.85 MSD · Stamina"
+std::string
+GameState::DiscordChartLine() const
+{
+	const auto rate = m_SongOptions.GetCurrent().m_fMusicRate;
+	if (m_pCurSteps == nullptr)
+		return discordRate(rate);
+
+	const auto msd = m_pCurSteps->GetMSD(rate, Skill_Overall);
+	auto top = Skill_Overall;
+	auto topValue = -1.F;
+	FOREACH_ENUM(Skillset, ss)
+	{
+		if (ss == Skill_Overall)
+			continue;
+		const auto v = m_pCurSteps->GetMSD(rate, ss);
+		if (v > topValue) {
+			topValue = v;
+			top = ss;
+		}
+	}
+	if (topValue <= 0.F)
+		return fmt::format("{} \xC2\xB7 {:.2f} MSD", discordRate(rate), msd);
+	return fmt::format("{} \xC2\xB7 {:.2f} MSD \xC2\xB7 {}",
+					   discordRate(rate),
+					   msd,
+					   SkillsetToString(top));
+}
+
 void
 GameState::updateDiscordPresenceMenu()
 {
@@ -1456,7 +1533,7 @@ GameState::updateDiscordPresenceMenu()
 		discordInit();
 	}
 
-	std::string largeImageTextCpy = "Etterna";
+	std::string largeImageTextCpy = "comp";
 	auto setLargeImageTxt = false;
 	if (PROFILEMAN && PROFILEMAN->GetProfile(PLAYER_1) &&
 		!PROFILEMAN->GetProfile(PLAYER_1)->m_sDisplayName.empty()) {
@@ -1479,8 +1556,15 @@ GameState::updateDiscordPresenceMenu()
 		activity.SetDetails("Loading game...");
 		//activity.SetState(fmt::format("", screenName));
 	} else {
-		activity.SetDetails("In the menus");
-		activity.SetState(fmt::format("{}", screenName));
+		if (screenName.find("SelectMusic") != std::string::npos) {
+			activity.SetDetails("Choosing a song");
+		} else if (screenName.find("Options") != std::string::npos) {
+			activity.SetDetails("In the options");
+		} else if (screenName.find("Evaluation") != std::string::npos) {
+			activity.SetDetails("Looking at results");
+		} else {
+			activity.SetDetails("In the menus");
+		}
 	}
 
 	if ((setLargeImageTxt && largeImageTextCpy.size() > 128) ||
@@ -1490,17 +1574,17 @@ GameState::updateDiscordPresenceMenu()
 		}
 		else if (screenName.empty() && THEME != nullptr) {
 			largeImageTextCpy =
-			  fmt::format("Etterna - {}", THEME->GetCurThemeName())
+			  fmt::format("comp - {}", THEME->GetCurThemeName())
 				.substr(0, 127);
 		} else {
-			largeImageTextCpy = "Etterna";
+			largeImageTextCpy = "comp";
 		}
 	}
 
 	discordpp::ActivityAssets assets;
-	assets.SetLargeImage("default");
+	assets.SetLargeImage(DISCORD_LARGE_IMAGE);
 	assets.SetLargeText(largeImageTextCpy.c_str());
-	activity.SetName("Etterna");
+	activity.SetName("comp");
 	activity.SetAssets(assets);
 
 	discordRpcQueue(activity);

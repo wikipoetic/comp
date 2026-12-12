@@ -186,16 +186,19 @@ SongManager::InstallSmzip(const std::string& sZipFile)
 		return false;
 	}
 
-	std::string extractTo =
-	  downloadPacksToAdditionalSongs ? "/AdditionalSongs/" : "/Songs/";
+	// comp: packs go into the first AdditionalSongFolders entry (Etterna's
+	// Songs folder on an install next to Etterna), but only if one is set.
+	const bool toAdditional =
+	  downloadPacksToAdditionalSongs != 0 &&
+	  !PREFSMAN->m_sAdditionalSongFolders.Get().empty();
+	std::string extractTo = toAdditional ? "/AdditionalSongs/" : "/Songs/";
 
 	auto filecnt = 0;
 	for (auto& member : names) {
 		if (member.starts_with(doot + "/")) {
 			try {
 				fi.extract(member,
-						   FILEMAN->ResolveSongFolder(
-							 extractTo, downloadPacksToAdditionalSongs));
+						   FILEMAN->ResolveSongFolder(extractTo, toAdditional));
 				filecnt++;
 			} catch (std::exception& ex) {
 				Locator::getLogger()->error(

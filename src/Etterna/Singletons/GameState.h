@@ -329,6 +329,10 @@ class GameState
 							   const uint64_t startTime,
 							   const uint64_t endTime);
 	void updateDiscordPresenceMenu();
+	// "<prefix>Title - Artist"
+	std::string DiscordSongLine(const std::string& prefix = "") const;
+	// "<rate> · <MSD> MSD · <top skillset>" for the current chart
+	std::string DiscordChartLine() const;
 
 	// Lua
 	void PushSelf(lua_State* L);

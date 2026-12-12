@@ -932,31 +932,16 @@ ScreenGameplay::CheckDiscordRPCTimer()
 void
 ScreenGameplay::TriggerDiscordRPCUpdate()
 {
-	std::string songtitle = "";
-	std::string groupname = "";
-	if (GAMESTATE->m_pCurSong != nullptr) {
-		songtitle = GAMESTATE->m_pCurSong->GetDisplayMainTitle();
-		groupname = GAMESTATE->m_pCurSong->m_sGroupName;
-	}
-
-	std::string rate =
-	  fmt::format("{:.2}x", GAMESTATE->m_SongOptions.GetCurrent().m_fMusicRate);
 	std::string prefix = "";
 	if (GAMESTATE->GetGameplayMode() == GameplayMode_Practice) {
 		prefix = "Practicing: ";
 	} else if (GAMESTATE->GetGameplayMode() == GameplayMode_Replay) {
 		prefix = "Replaying: ";
-	} else if (GAMESTATE->GetGameplayMode() == GameplayMode_Spectate) {
-		prefix = "Spectating: ";
 	}
 
-	auto details = fmt::format("{}{}: {} [{}]", prefix, songtitle, rate, groupname);
+	auto details = GAMESTATE->DiscordSongLine(prefix);
 	if (GetName().find("SyncMachine") != std::string::npos) {
 		details = "Setting up machine offset...";
-	} else {
-		if (details.size() > 128) {
-			details = details.substr(0, 124) + "...";
-		}
 	}
 
 	uint64_t startTime = (std::chrono::system_clock::now().time_since_epoch() /
@@ -964,14 +949,12 @@ ScreenGameplay::TriggerDiscordRPCUpdate()
 						 (m_timerGameplaySeconds.Ago() * 1000.F);
 	uint64_t endTime = startTime;
 
-	std::string state = "";
+	const auto state = GAMESTATE->DiscordChartLine();
 	if (GAMESTATE->m_pCurSteps != nullptr) {
-		state = fmt::format(
-		  "MSD: {:5.2f}",
-		  GAMESTATE->m_pCurSteps->GetMSD(
-			GAMESTATE->m_SongOptions.GetCurrent().m_fMusicRate, Skill_Overall));
-		endTime =
-		  startTime + (GAMESTATE->m_pCurSteps->GetLengthSeconds() * 1000.F);
+		// chart length in real time at this rate
+		endTime = startTime + (GAMESTATE->m_pCurSteps->GetLengthSeconds(
+								 GAMESTATE->m_SongOptions.GetCurrent().m_fMusicRate) *
+							   1000.F);
 	}
 
 	GAMESTATE->updateDiscordPresence(details, state, startTime, endTime);
