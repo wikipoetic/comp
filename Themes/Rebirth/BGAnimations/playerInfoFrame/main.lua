@@ -1247,6 +1247,11 @@ if selectable("Search") then
     t[#t+1] = actorLoader("Search", "searchfilter.lua")
 end
 
+-- comp: extra header icons (stats page)
+if COMP ~= nil and COMP.extendHeaderIcons ~= nil then
+    COMP.extendHeaderIcons(t, actuals, {selectable = selectable, hoverAlpha = hoverAlpha, disabledButtonAlpha = disabledButtonAlpha})
+end
+
 if selectable("AssetSettings") then
     t[#t+1] = actorLoader("AssetSettings", "assetsettings.lua")
 end

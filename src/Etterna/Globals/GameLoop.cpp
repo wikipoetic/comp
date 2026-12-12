@@ -15,6 +15,9 @@
 #include "Etterna/Singletons/NetworkSyncManager.h"
 #include "RageUtil/Misc/RageInput.h"
 #include "Etterna/Singletons/ScreenManager.h"
+#include "Etterna/Singletons/MessageManager.h"
+#include "Etterna/Models/Misc/ScreenDimensions.h"
+#include <algorithm>
 
 #include <chrono>
 #include <mutex>
@@ -108,6 +111,60 @@ static void CheckGameLoopTimerSkips(float fDeltaTime) {
 	if (fabsf(fDifference) > 0.002f && fabsf(fDifference) < 0.100f)
 		Locator::getLogger()->trace("GameLoop timer skip: {} FPS, expected {:.3f}, got {:.3f} ({:.3f} difference)",
 				   iThisFPS, fExpectedTime, fDeltaTime, fDifference);
+}
+
+// comp: live window resize. When the window's client size changes (and
+// stays put for a moment, so dragging an edge doesn't thrash), the virtual
+// screen takes the new aspect ratio, the size is remembered for next launch,
+// and Lua gets a ScreenResized message so the theme can lay itself out again.
+static void CheckWindowResize(float fDeltaTime) {
+    static int lastWidth = 0;
+    static int lastHeight = 0;
+    static float settle = -1.F;
+    if (DISPLAY == nullptr)
+        return;
+    const auto* params = DISPLAY->GetActualVideoModeParams();
+    if (params == nullptr || !params->windowed) {
+        lastWidth = lastHeight = 0;
+        return;
+    }
+    const int w = params->width;
+    const int h = params->height;
+    if (lastWidth == 0) {
+        lastWidth = w;
+        lastHeight = h;
+        return;
+    }
+    if (w != lastWidth || h != lastHeight) {
+        lastWidth = w;
+        lastHeight = h;
+        settle = 0.25F;
+        return;
+    }
+    if (settle < 0.F)
+        return;
+    settle -= fDeltaTime;
+    if (settle > 0.F)
+        return;
+    settle = -1.F;
+    if (w < 64 || h < 64)
+        return; // minimised or tiny: keep the old layout
+
+    // the layouts support 4:3 to 32:9
+    const float aspect = std::clamp(static_cast<float>(w) / static_cast<float>(h),
+                                    4.F / 3.F, 32.F / 9.F);
+    PREFSMAN->m_fDisplayAspectRatio.Set(aspect);
+    PREFSMAN->m_iDisplayWidth.Set(w);
+    PREFSMAN->m_iDisplayHeight.Set(h);
+    ScreenDimensions::ReloadScreenDimensions();
+    Locator::getLogger()->info("Window resized to {}x{} (aspect {:.3f})", w, h, aspect);
+
+    Message msg("ScreenResized");
+    msg.SetParam("Width", w);
+    msg.SetParam("Height", h);
+    msg.SetParam("ScreenWidth", static_cast<float>(SCREEN_WIDTH));
+    msg.SetParam("ScreenHeight", static_cast<float>(SCREEN_HEIGHT));
+    MESSAGEMAN->Broadcast(msg);
 }
 
 static void CheckFocus() {
@@ -346,6 +403,7 @@ namespace GameLoop {
             fDeltaTime *= g_fUpdateRate;
 
             CheckFocus();
+            CheckWindowResize(fDeltaTime);
 
             // Update SOUNDMAN early (before any RageSound::GetPosition calls), to
             // flush position data.

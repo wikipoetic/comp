@@ -137,6 +137,8 @@ list(APPEND REST_SRC
 	"Misc/Preference.cpp"
 	"Misc/Profile.cpp"
 	"Misc/XMLProfile.cpp"
+	"Misc/CompStats.cpp"
+	"Misc/CompStats.h"
 	"Misc/DBProfile.cpp"
 	"Misc/RadarValues.cpp"
 	"Misc/RandomSample.cpp"

@@ -7,6 +7,7 @@
 #include "Profile.h"
 #include "Etterna/Singletons/ProfileManager.h"
 #include "StageStats.h"
+#include "CompStats.h"
 #include "Etterna/Models/StepsAndStyles/Style.h"
 #include "Etterna/Singletons/NetworkSyncManager.h"
 #include "AdjustSync.h"
@@ -759,6 +760,9 @@ StageStats::FinalizeScores()
 		// compressed input data
 		hs.WriteInputData();
 	}
+
+	// comp: local stats store (offsets, ratings over time, sessions)
+	CompStats::RecordPlay(hs);
 
 	profile->SetAnyAchievedGoals(GAMESTATE->m_pCurSteps->GetChartKey(),
 							 GAMESTATE->m_SongOptions.GetCurrent().m_fMusicRate,
