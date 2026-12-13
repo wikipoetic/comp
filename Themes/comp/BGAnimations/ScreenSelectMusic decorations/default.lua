@@ -568,12 +568,16 @@ local navItems = {
     {"Search", function() MESSAGEMAN:Broadcast("PlayerInfoFrameTabSet", {tab = "Search"}) end},
     {"Stats", function() COMP.openStats() end},
     {"Profile", function() COMP.openProfile() end},
+    {"Lookup", function()
+        SCREENMAN:set_input_redirected(PLAYER_1, false)
+        SCREENMAN:SetNewScreen("ScreenCompLookup")
+    end},
     {"Downloads", function() MESSAGEMAN:Broadcast("PlayerInfoFrameTabSet", {tab = "Downloads"}) end},
     {"Settings", function() MESSAGEMAN:Broadcast("PlayerInfoFrameTabSet", {tab = "Settings"}) end},
     {"Exit", function() SCREENMAN:GetTopScreen():Cancel() end},
 }
 local navX = pad + px(230)
-local navW = px(128)
+local navW = px(118)
 local activeNav = 1
 for i, item in ipairs(navItems) do
     bar[#bar + 1] = Def.ActorFrame {
@@ -581,7 +585,7 @@ for i, item in ipairs(navItems) do
         InitCommand = function(self) self:xy(navX + (i - 1) * navW, 0) self:playcommand("Look") end,
         GeneralTabSetMessageCommand = function(self) activeNav = 1 self:playcommand("Look") end,
         PlayerInfoFrameTabSetMessageCommand = function(self, p)
-            local map = {Search = 2, Downloads = 5, Settings = 6}
+            local map = {Search = 2, Downloads = 6, Settings = 7}
             activeNav = p and map[p.tab] or 0
             self:playcommand("Look")
         end,

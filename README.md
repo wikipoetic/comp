@@ -29,6 +29,10 @@ comp is an offline fork of [Etterna](https://github.com/etternagame/etterna)
 - **Dan badges**: your dan shows with its real badge on the stats page, and
   optional playfield elements show the chart's dan and your dan, rating and
   the chart's MSD during play.
+- **Etterna profiles**: import them with their scores, settings and
+  avatar; your dan is estimated from all of their plays.
+- **Player lookup**: type an EtternaOnline username to see that player's
+  dan estimate from their online scores.
 - **Avatars from anywhere**: "+ Add from file" on the avatar page picks an
   image with the normal file dialog.
 
@@ -37,10 +41,10 @@ no uploads. Pack and chart downloads still work.
 
 ## Install
 
-1. Download `comp-<version>-win64.zip` from the
-   [releases](https://github.com/wikipoetic/comp/releases) and unzip it
-   anywhere, for example `C:\Games\comp`.
+1. Unzip `comp-<version>-win64.zip` anywhere, for example `C:\Games\comp`.
 2. Run `Program\comp.exe`. On the first launch you name your profile.
+3. To bring over your Etterna profiles (scores, settings, avatar), use
+   Options > comp Extras > Import Etterna Profiles.
 
 **Using your Etterna songs and noteskins:** comp can share your Etterna
 song folder instead of copying it, and copy your custom noteskins:

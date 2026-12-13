@@ -138,6 +138,7 @@ list(APPEND REST_SRC
 	"Misc/Profile.cpp"
 	"Misc/XMLProfile.cpp"
 	"Misc/CompNative.cpp"
+	"Misc/CompOnline.cpp"
 	"Misc/CompStats.cpp"
 	"Misc/CompStats.h"
 	"Misc/DBProfile.cpp"

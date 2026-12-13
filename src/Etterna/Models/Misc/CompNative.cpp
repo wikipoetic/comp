@@ -33,6 +33,8 @@
 
 #include <algorithm>
 #include <map>
+#include <fstream>
+#include <set>
 #include <cmath>
 #include <sstream>
 #include <string>
@@ -372,6 +374,146 @@ LuaFunc_CompDanPoll(lua_State* L)
 	return 1;
 }
 
+/* CompImportEtternaProfiles(etternaFolder) -> {names...}, skipped, error
+ * Copies every Etterna profile (Etterna.xml with all scores, Editable.ini,
+ * Type.ini) into a new comp profile, and Etterna's replays. A profile
+ * imported before (same folder) is skipped. The Etterna folder is only
+ * read. comp reads the scores like its own; its stats store picks them up
+ * when the profile is loaded, and the dan estimate follows. */
+static int
+LuaFunc_CompImportEtternaProfiles(lua_State* L)
+{
+	namespace fs = std::filesystem;
+	std::error_code ec;
+	auto u8 = [](const fs::path& p) {
+		const auto s = p.u8string();
+		return std::string(s.begin(), s.end());
+	};
+	const fs::path root = fs::u8path(std::string(SArg(1)));
+	const fs::path src = root / "Save" / "LocalProfiles";
+	lua_newtable(L);
+	if (!fs::is_directory(src, ec)) {
+		lua_pushinteger(L, 0);
+		lua_pushstring(L, "no Save/LocalProfiles in that folder");
+		return 3;
+	}
+	const fs::path dst = fs::u8path(NativePath("/Save/LocalProfiles/"));
+	fs::create_directories(dst, ec);
+
+	// what was imported before: marker files in comp's profiles
+	std::set<std::string> done;
+	for (const auto& e : fs::directory_iterator(dst, ec)) {
+		std::ifstream in(e.path() / "comp_imported_from.txt");
+		std::string line;
+		if (in && std::getline(in, line))
+			done.insert(line);
+	}
+	auto freeId = [&]() {
+		for (int i = 0; i < 99999999; ++i) {
+			char buf[16];
+			snprintf(buf, sizeof(buf), "%08d", i);
+			if (!fs::exists(dst / buf, ec))
+				return std::string(buf);
+		}
+		return std::string();
+	};
+
+	int index = 1, skipped = 0;
+	for (const auto& e : fs::directory_iterator(src, ec)) {
+		const auto xml = e.path() / "Etterna.xml";
+		if (!fs::is_regular_file(xml, ec))
+			continue;
+		const auto key = u8(fs::weakly_canonical(e.path(), ec));
+		if (done.count(key) != 0) {
+			skipped++;
+			continue;
+		}
+		const auto id = freeId();
+		const auto to = dst / id;
+		fs::create_directories(to, ec);
+		bool ok = true;
+		for (const char* f : { "Etterna.xml", "Editable.ini", "Type.ini" }) {
+			if (fs::exists(e.path() / f, ec) &&
+				!fs::copy_file(e.path() / f, to / f, fs::copy_options::overwrite_existing, ec))
+				ok = false;
+		}
+		if (!ok) {
+			fs::remove_all(to, ec);
+			continue;
+		}
+		std::ofstream(to / "comp_imported_from.txt") << key << "\n";
+		// the profile's settings (playfield layout, gameplay options):
+		// Rebirth's file is the one comp reads, under comp's settings folder
+		const auto cfg = e.path() / "Rebirth_settings" / "playerConfig.lua";
+		if (fs::is_regular_file(cfg, ec)) {
+			for (const char* dir : { "comp_settings", "Rebirth_settings" }) {
+				fs::create_directories(to / dir, ec);
+				fs::copy_file(cfg, to / dir / "playerConfig.lua", fs::copy_options::overwrite_existing, ec);
+			}
+		}
+		// the name it had in Etterna
+		std::string name = id;
+		std::ifstream ini(e.path() / "Editable.ini");
+		for (std::string line; std::getline(ini, line);) {
+			if (line.rfind("DisplayName=", 0) == 0) {
+				name = line.substr(12);
+				while (!name.empty() && (name.back() == '\r' || name.back() == ' '))
+					name.pop_back();
+			}
+		}
+		lua_pushstring(L, name.c_str());
+		lua_rawseti(L, -2, index++);
+		Locator::getLogger()->info("comp: imported Etterna profile {} as {}", u8(e.path()), id);
+	}
+
+	// replays (shared by all profiles), only ones comp doesn't have
+	const fs::path rsrc = root / "Save" / "ReplaysV2";
+	const fs::path rdst = fs::u8path(NativePath("/Save/ReplaysV2/"));
+	if (fs::is_directory(rsrc, ec)) {
+		fs::create_directories(rdst, ec);
+		for (const auto& r : fs::directory_iterator(rsrc, ec)) {
+			if (r.is_regular_file(ec) && !fs::exists(rdst / r.path().filename(), ec))
+				fs::copy_file(r.path(), rdst / r.path().filename(), ec);
+		}
+	}
+	// avatars, judgments and toasties, and which ones each profile picked
+	// (merged by the theme from Save/comp_settings/etterna_assetsConfig.lua)
+	for (const char* kind : { "Avatars", "Judgments", "Toasty" }) {
+		const fs::path asrc = root / "Assets" / kind;
+		const fs::path adst = fs::u8path(NativePath(std::string("/Assets/") + kind + "/"));
+		if (!fs::is_directory(asrc, ec))
+			continue;
+		fs::create_directories(adst, ec);
+		for (const auto& a : fs::recursive_directory_iterator(asrc, ec)) {
+			const auto rel = fs::relative(a.path(), asrc, ec);
+			if (a.is_directory(ec))
+				fs::create_directories(adst / rel, ec);
+			else if (!fs::exists(adst / rel, ec))
+				fs::copy_file(a.path(), adst / rel, ec);
+		}
+	}
+	const auto assets = root / "Save" / "Rebirth_settings" / "assetsConfig.lua";
+	if (fs::is_regular_file(assets, ec)) {
+		const fs::path cdir = fs::u8path(NativePath("/Save/comp_settings/"));
+		fs::create_directories(cdir, ec);
+		fs::copy_file(assets, cdir / "etterna_assetsConfig.lua", fs::copy_options::overwrite_existing, ec);
+	}
+	FILEMAN->FlushDirCache("/Save/");
+	FILEMAN->FlushDirCache("/Assets/");
+	lua_pushinteger(L, skipped);
+	lua_pushnil(L);
+	return 3;
+}
+
+/* CompFolderExists(path) -> true for an existing folder (any path) */
+static int
+LuaFunc_CompFolderExists(lua_State* L)
+{
+	std::error_code ec;
+	lua_pushboolean(L, std::filesystem::is_directory(std::filesystem::u8path(std::string(SArg(1))), ec) ? 1 : 0);
+	return 1;
+}
+
 /* CompDanAvailable() -> true when comp_native.dll is present and matches */
 static int
 LuaFunc_CompDanAvailable(lua_State* L)
@@ -533,6 +675,8 @@ static void
 LuaFunc_Register_CompDan(lua_State* L)
 {
 	lua_register(L, "CompPickAvatar", LuaFunc_CompPickAvatar);
+	lua_register(L, "CompImportEtternaProfiles", LuaFunc_CompImportEtternaProfiles);
+	lua_register(L, "CompFolderExists", LuaFunc_CompFolderExists);
 	lua_register(L, "CompDanRequest", LuaFunc_CompDanRequest);
 	lua_register(L, "CompDanPoll", LuaFunc_CompDanPoll);
 	lua_register(L, "CompAddAvatarFile", LuaFunc_CompAddAvatarFile);

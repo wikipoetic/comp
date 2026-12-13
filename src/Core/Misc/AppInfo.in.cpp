@@ -7,5 +7,5 @@ namespace Core::AppInfo {
     const char *BASE_ETTERNA_VERSION = "@PROJECT_VERSION@";
     const char *GIT_HASH = "@PROJECT_GIT_HASH@";
     const char *CRASHPAD_HANDLER_EXE = "@CRASHPAD_HANDLER_EXE@";
-    const char *BUG_REPORT_URL = "https://github.com/wikipoetic/comp/issues";
+    const char *BUG_REPORT_URL = "";
 }

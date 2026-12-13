@@ -387,6 +387,20 @@ local function extraOptions()
             Choices = {{Name = "Customize", ChosenFunction = function() openScreen("ScreenCompDiscord") end}},
         },
         {
+            Name = "Look Up a Player",
+            DisplayName = "Look Up a Player",
+            Type = "Button",
+            Explanation = "Type an EtternaOnline username to see that player's dan estimate, worked out from their online scores.",
+            Choices = {{Name = "Look up", ChosenFunction = function() openScreen("ScreenCompLookup") end}},
+        },
+        {
+            Name = "Import Etterna Profiles",
+            DisplayName = "Import Etterna Profiles",
+            Type = "Button",
+            Explanation = "Copy your Etterna profiles into comp: scores, name, playfield layout and avatar. Your dan is then estimated from all your Etterna plays. Etterna's files are only read.",
+            Choices = {{Name = "Import", ChosenFunction = function() COMP.etterna.importInteractive() end}},
+        },
+        {
             Name = "Import Maps",
             DisplayName = "Import Maps",
             Type = "Button",

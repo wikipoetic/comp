@@ -214,8 +214,9 @@ end
 
 -- the estimate from plays up to (and including) a time; nil = all plays
 function D.estimate(untilUnix)
-    local result = {tiles = {}, lnTiles = {}, clears = 0, available = D.available()}
-    if not result.available then return result end
+    if not D.available() then
+        return {tiles = {}, lnTiles = {}, clears = 0, available = false}
+    end
     local sql = [[SELECT chartkey, rate, wife_j4, unix FROM plays
         WHERE keys = 4 AND failed = 0 AND valid = 1 AND cc = 0]]
     local params = {}
@@ -223,18 +224,26 @@ function D.estimate(untilUnix)
         sql = sql .. " AND unix <= ?"
         params[1] = untilUnix
     end
+    return D.estimateFrom(COMP.stats.query(sql, params))
+end
+
+-- The estimate over any list of 4K plays {chartkey, rate, wife_j4}.
+-- chartDanOf(play) gives the chart's dan (default: dan-calc, cached).
+function D.estimateFrom(plays, chartDanOf)
+    chartDanOf = chartDanOf or function(p) return D.chartDan(p.chartkey, p.rate) end
+    local result = {tiles = {}, lnTiles = {}, clears = 0, available = true}
     -- best clear per chart and side (selectDanRatingClears)
     local best = {}
     result.pending = 0
-    for _, p in ipairs(COMP.stats.query(sql, params)) do
-        local cd, why = D.chartDan(p.chartkey, p.rate)
+    for _, p in ipairs(plays) do
+        local cd, why = chartDanOf(p)
         if why == "pending" then result.pending = result.pending + 1 end
         if cd ~= nil then
             local c = D.credit(cd.dan, cd.family, cd.tiles[1], p.wife_j4)
             if c ~= nil then
                 local slot = cd.family .. ":" .. p.chartkey
                 if best[slot] == nil or c > best[slot].credit then
-                    best[slot] = {credit = c, family = cd.family, tiles = cd.tiles, play = p, chartDan = cd.dan}
+                    best[slot] = {credit = c, family = cd.family, tiles = cd.tiles, play = p, chartDan = cd.dan, approx = cd.approx}
                 end
             end
         end
@@ -245,6 +254,11 @@ function D.estimate(untilUnix)
         if list then list[#list + 1] = b end
     end
     result.clears = #sides.rice + #sides.ln
+    -- the clears, best credit first (for showing what the estimate rests on)
+    result.list = {}
+    for _, c in ipairs(sides.rice) do result.list[#result.list + 1] = c end
+    for _, c in ipairs(sides.ln) do result.list[#result.list + 1] = c end
+    table.sort(result.list, function(a, b) return a.credit > b.credit end)
 
     local function side(list, tileIds, tilesOut, headlineFromTiles)
         local byTile, primaryCount = {}, {}

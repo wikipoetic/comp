@@ -10,7 +10,7 @@ Status: **draft for approval**, 2026-12-12.
 | Area | Decision |
 | --- | --- |
 | Base | `etternagame/etterna` tag **v0.75.1** (latest stable; your installed Etterna is 0.74.4) |
-| Repo | Public GitHub fork under `wikipoetic`, renamed `comp`. Etterna's MIT license and credits stay. All commits authored by wikipoetic. |
+| Repo | Private GitHub repository. Etterna's MIT license and credits stay. |
 | Keymodes | 4K only for MSD, stats and dans. Other keymodes still play, but aren't rated or tracked. |
 | Install | Portable: `C:\Games\comp\` next to `C:\Games\Etterna\`, with all data in `comp\Save\` |
 | Profiles | Multiple local profiles. First launch asks the player to name a profile. Nothing is imported from Etterna profiles. |

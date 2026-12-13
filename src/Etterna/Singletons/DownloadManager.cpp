@@ -69,10 +69,9 @@ static Preference<std::string> serverURL("BaseOnlineAPIUrl",
 static Preference<std::string> searchURL("BaseOnlineAPISearchUrl",
 										 "https://search.etternaonline.com");
 
-static const std::string PROJECT_HOME_PAGE =
-  "https://github.com/wikipoetic/comp";
-static const std::string PROJECT_BUG_REPORTS =
-  "https://github.com/wikipoetic/comp/issues";
+// comp has no public project page
+static const std::string PROJECT_HOME_PAGE = "";
+static const std::string PROJECT_BUG_REPORTS = "";
 static const std::string DL_DIR = SpecialFiles::CACHE_DIR + "Downloads/";
 
 // endpoint construction constants
