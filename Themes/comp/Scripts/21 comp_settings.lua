@@ -365,6 +365,75 @@ local function elementOptions()
     return out
 end
 
+local function onlineOptions()
+    local O = COMP.online
+    local function onOff(value) return value and "On" or "Off" end
+    return {
+        {
+            Name = "Etterna Online",
+            DisplayName = "Etterna Online",
+            Type = "SingleChoice",
+            Explanation = "On: log in to EtternaOnline and upload every score you set (with its replay), like Etterna. Your online rank and the chart leaderboards come back. Off: comp stays fully offline. Pack downloads work either way.",
+            AssociatedOptions = {"EtternaOnline Account", "Upload Scores"},
+            RedrawOnOnlineChange = true,
+            Directions = {
+                Toggle = function() O.setEnabled(not O.enabled()) end,
+            },
+            ChoiceIndexGetter = function() return onOff(O.enabled()) end,
+        },
+        {
+            Name = "EtternaOnline Account",
+            DisplayName = "Account",
+            Type = "SingleChoice",
+            Explanation = "Log in with your EtternaOnline email and password (Ctrl+L also works). The login is saved for this profile only. Select again to log out.",
+            RedrawOnOnlineChange = true,
+            Directions = {
+                Toggle = function()
+                    if not O.enabled() then
+                        SCREENMAN:SystemMessage("Turn Etterna Online on first.")
+                    elseif DLMAN:IsLoggedIn() then
+                        O.logout()
+                    else
+                        O.login()
+                    end
+                end,
+            },
+            ChoiceIndexGetter = function()
+                if not O.enabled() then return "(online off)" end
+                if DLMAN:IsLoggedIn() then return O.username() end
+                return "Log in"
+            end,
+        },
+        {
+            Name = "Upload Scores",
+            DisplayName = "Upload Scores",
+            Type = "Button",
+            Explanation = "Send every personal best EtternaOnline doesn't have yet. New scores upload by themselves while you're logged in.",
+            Choices = {
+                {
+                    Name = "Upload all",
+                    ChosenFunction = function() O.uploadAll() end,
+                },
+            },
+        },
+    }
+end
+
+local function songSelectOptions()
+    return {
+        {
+            Name = "Chart Preview",
+            DisplayName = "Chart Preview",
+            Type = "SingleChoice",
+            Explanation = "Watch the chart scroll with the music before you play: the Preview tab in song select, Space, or click the density graph. Off hides it.",
+            Directions = {
+                Toggle = function() COMP.preview.setEnabled(not COMP.preview.enabled()) end,
+            },
+            ChoiceIndexGetter = function() return COMP.preview.enabled() and "On" or "Off" end,
+        },
+    }
+end
+
 local function openScreen(name)
     SCREENMAN:set_input_redirected(PLAYER_1, false)
     SCREENMAN:SetNewScreen(name)
@@ -416,7 +485,9 @@ function COMP.extendSettings(optionDefs, pageCategoryLists, pageNames, translati
     optionDefs["comp Appearance"] = accentOptions()
     optionDefs["comp Extras"] = extraOptions()
     optionDefs["comp Playfield"] = elementOptions()
-    pageCategoryLists["Presets"] = {"Playfield Presets", "comp Playfield", "comp Appearance", "comp Extras"}
+    optionDefs["comp Song Select"] = songSelectOptions()
+    optionDefs["comp Online"] = onlineOptions()
+    pageCategoryLists["Presets"] = {"Playfield Presets", "comp Playfield", "comp Appearance", "comp Song Select", "comp Online", "comp Extras"}
     -- right after Player, so it's easy to find
     table.insert(pageNames, 2, "Presets")
     translations["PageNamePresets"] = THEME:GetString("Settings", "PageNamePresets")
@@ -424,4 +495,6 @@ function COMP.extendSettings(optionDefs, pageCategoryLists, pageNames, translati
     translations["Categorycomp Appearance"] = THEME:GetString("Settings", "CategoryComp Appearance")
     translations["Categorycomp Extras"] = THEME:GetString("Settings", "CategoryComp Extras")
     translations["Categorycomp Playfield"] = THEME:GetString("Settings", "CategoryComp Playfield")
+    translations["Categorycomp Song Select"] = THEME:GetString("Settings", "CategoryComp Song Select")
+    translations["Categorycomp Online"] = THEME:GetString("Settings", "CategoryComp Online")
 end

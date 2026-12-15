@@ -760,8 +760,20 @@ StageStats::FinalizeScores()
 
 	// determine topscore flag, add score to profile
 	const auto topScore = SCOREMAN->AddScore(hs);
-
 	hs.SetTopScore(topScore);
+
+	// comp: upload only with Etterna Online on and logged in
+	if (DLMAN->ShouldUploadScores()) {
+		Locator::getLogger()->info("Uploading score with replaydata");
+
+		// initial score upload
+		auto* td = pSteps->GetTimingData();
+		hs.timeStamps = td->ConvertReplayNoteRowsToTimestamps(
+		  m_player.GetNoteRowVector(), hs.GetMusicRate());
+		DLMAN->UploadScoreWithReplayData(&hs);
+		hs.timeStamps.clear();
+		hs.timeStamps.shrink_to_fit();
+	}
 
 	// tell multiplayer a score was set
 	if (NSMAN->loggedIn) {

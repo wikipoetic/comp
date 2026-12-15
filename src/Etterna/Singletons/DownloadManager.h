@@ -17,6 +17,7 @@
 #include <unordered_map>
 #include <math.h>
 
+class ScoreGoal;
 class DownloadablePack;
 class RageTexture;
 
@@ -157,7 +158,7 @@ class DownloadablePackPaginationKey
 			   (tagFilters == other.tagFilters) &&
 			   (tagsMatchAny == other.tagsMatchAny) &&
 			   (sortByField == other.sortByField) &&
-			   (sortIsAsc == other.sortIsAsc);
+			   (sortIsAsc == other.sortIsAsc) && (bySong == other.bySong);
 	}
 
 	std::string searchString{};
@@ -166,6 +167,9 @@ class DownloadablePackPaginationKey
 	std::string sortByField{};
 	bool sortIsAsc = true;
 	bool tagsMatchAny = true;
+	// comp: searchString is a song name; the results are the packs that
+	// contain a matching song (most relevant song first)
+	bool bySong = false;
 };
 
 class DownloadablePackPagination
@@ -208,6 +212,10 @@ class DownloadablePackPagination
 	int totalEntries = 0;
 	std::vector<DownloadablePack*> results{};
 
+	// comp: for a song search, the matching songs in each pack (pack id ->
+	// "Title - Artist" lines), so the downloader can say why a pack is there
+	std::unordered_map<int, std::vector<std::string>> songMatches{};
+
 	// if true, page can't move
 	bool pendingRequest = false;
 
@@ -243,6 +251,10 @@ class DownloadablePackPagination
 	// move to n page and send packs to lua function
 	// possibly invoking a search request
 	void setPage(int page, LuaReference& whenDone = EMPTY_REFERENCE);
+
+	// comp: song-name search. One request finds the songs, a second fetches
+	// every pack they are in; then all pages are local.
+	void requestSongSearch(int page, std::function<void()> whenDone);
 
 	// move to next page and send packs to lua function
 	// possibly invoking a search request
@@ -327,6 +339,7 @@ struct std::hash<DownloadablePackPaginationKey>
 		r = r * 31 + std::hash<std::string>()(k.sortByField);
 		r = r * 31 + std::hash<bool>()(k.sortIsAsc);
 		r = r * 31 + std::hash<bool>()(k.tagsMatchAny);
+		r = r * 31 + std::hash<bool>()(k.bySong);
 		return r;
 	}
 };
@@ -348,10 +361,17 @@ struct ApiSearchCriteria
 	int page = 0;
 	int per_page = 0;
 
+	// comp: a ready-made multi_search body; when set, the fields above
+	// (other than page/per_page) are ignored
+	std::string rawBody{};
+
 	auto DebugString() const -> std::string
 	{
 		std::string o = "(ApiSearchCriteria ";
 		o += fmt::format("page: {}, per_page: {}", page, per_page);
+		if (!rawBody.empty()) {
+			o += fmt::format(", raw: {}", rawBody);
+		}
 		if (!packName.empty()) {
 			o += fmt::format(", packName: {}", packName);
 		}
@@ -410,11 +430,64 @@ enum class RequestMethod
 	PATCH = 2,
 	DEL = 3,
 };
+class OnlineTopScore
+{
+  public:
+	float wifeScore{ 0.0f };
+	std::string songName;
+	float rate{ 0.0f };
+	float ssr{ 0.0f };
+	float overall{ 0.0f };
+	std::string chartkey;
+	std::string scorekey;
+	Difficulty difficulty;
+	std::string steps;
+};
+struct OnlineHighScore : HighScore
+{
+  public:
+	bool hasReplay;
+	bool HasReplayData() override { return hasReplay; }
+};
+class OnlineScore
+{
+  public:
+	std::map<Skillset, float> SSRs;
+	float rate{ 0.0f };
+	float wife{ 0.0f };
+	int wifeversion{ 0 };
+	int maxcombo{ 0 };
+	int miss{ 0 };
+	int bad{ 0 };
+	int good{ 0 };
+	int great{ 0 };
+	int perfect{ 0 };
+	int marvelous{ 0 };
+	int minehits{ 0 };
+	int held{ 0 };
+	int holdmiss{ 0 };
+	std::string songId;
+	int letgo{ 0 };
+	bool valid{ false };
+	bool nocc{ false };
+	std::string username;
+	float playerRating{ 0.0f };
+	std::string modifiers;
+	std::string scoreid;
+	std::string avatar;
+	int userid;
+	DateTime datetime;
+	bool hasReplay{ false };
+	std::vector<std::pair<float, float>> replayData;
+	std::string countryCode;
+	OnlineHighScore hs;
+	void Push(lua_State* L) { hs.PushSelf(L); }
+	bool HasReplayData() { return hasReplay; }
+};
+
 class DownloadManager
 {
-	// comp: pack search, pack/bundle downloads and pack thumbnails only.
-	// Online accounts, score upload, leaderboards, replays and the online
-	// favorites/goals/playlists sync were removed.
+  // new
   public:
 	DownloadManager();
 	~DownloadManager();
@@ -433,18 +506,133 @@ class DownloadManager
 
 	/////
 	// State getters
+	bool LoggedIn();
+	// comp: the Etterna Online switch. Off (the default): no login, no
+	// score upload, no account requests. Turning it off logs out.
+	bool IsOnlineEnabled();
+	void SetOnlineEnabled(bool enabled);
+	bool ShouldUploadScores();
 	bool InGameplay() { return gameplay; }
 
 	/////
-	// Pack API
-	// Loads pack tags (and bundle listings) once, the first time they are
-	// needed. Never called at startup.
+	// External Facing API Request Generators
+	void Login(
+	  const std::string& username,
+	  const std::string& password,
+	  std::function<void(bool)> done = [](bool loggedIn) {})
+	{
+		LoginRequest(username, password, done);
+	}
+	void LoginWithToken(
+	  const std::string& sessionToken,
+	  std::function<void(bool)> done = [](bool loggedIn) {});
+	void Logout();
+	void LogoutIfLoggedIn()
+	{
+		if (LoggedIn())
+			Logout();
+	}
+
+	void GetRankedChartkeys(
+	  std::function<void(void)> callback = []() {},
+	  const DateTime start = DateTime::GetFromString("1990-01-01 12:00:00"),
+	  const DateTime end = DateTime::GetFromString("2100-01-01 12:00:00"))
+	{
+		GetRankedChartkeysRequest(callback, start, end);
+	}
+	void AddFavorite(const std::string& chartKey)
+	{
+		AddFavoriteRequest(chartKey);
+	}
+	void BulkAddFavorites(
+	  std::vector<std::string> chartKeys,
+	  std::function<void()> = []() {});
+	void RemoveFavorite(const std::string& chartKey)
+	{
+		RemoveFavoriteRequest(chartKey);
+	}
+	void RefreshFavorites(
+	  const DateTime start = DateTime::GetFromString("1990-01-01 12:00:00"),
+	  const DateTime end = DateTime::GetFromString("2100-01-01 12:00:00"));
+	void AddGoal(ScoreGoal* goal) {
+		AddGoalRequest(goal);
+	}
+	void BulkAddGoals(
+	  std::vector<ScoreGoal*> goals,
+	  std::function<void()> callback = []() {});
+	void UpdateGoal(ScoreGoal* goal) {
+		UpdateGoalRequest(goal);
+	}
+	void RemoveGoal(ScoreGoal* goal, bool oldGoal = false) {
+		RemoveGoalRequest(goal, oldGoal);
+	}
+	void RefreshGoals(
+	  const DateTime start = DateTime::GetFromString("1990-01-01 12:00:00"),
+	  const DateTime end = DateTime::GetFromString("2100-01-01 12:00:00"));
+	void AddPlaylist(const std::string& name) {
+		AddPlaylistRequest(name);
+	}
+	void UpdatePlaylist(const std::string& name)
+	{
+		UpdatePlaylistRequest(name);
+	}
+	void RemovePlaylist(const std::string& name)
+	{
+		RemovePlaylistRequest(name);
+	}
+	// the point of this is to maintain the online id of playlists
+	void LoadPlaylists(
+	  const DateTime start = DateTime::GetFromString("1990-01-01 12:00:00"),
+	  const DateTime end = DateTime::GetFromString("2100-01-01 12:00:00"));
+	void DownloadMissingPlaylists(
+	  const DateTime start = DateTime::GetFromString("1990-01-01 12:00:00"),
+	  const DateTime end = DateTime::GetFromString("2100-01-01 12:00:00"));
+	void DownloadPlaylist(const std::string& name);
+
+	// Score upload functions
+	void UploadScore(HighScore* hs,
+					 std::function<void()> callback,
+					 bool load_from_disk);
+	void UploadScoreWithReplayData(HighScore* hs);
+	void UploadScoreWithReplayDataFromDisk(
+	  HighScore* hs,
+	  std::function<void()> callback = []() {});
+	void UploadBulkScores(
+	  std::vector<HighScore*> hsList,
+	  std::function<void()> callback = []() {});
+
 	void RefreshPackTags();
 	void SearchForPacks(ApiSearchCriteria searchCriteria,
 						std::function<void(rapidjson::Document&)> packSearchParser)
 	{
 		MultiSearchRequest(searchCriteria, packSearchParser);
 	}
+
+	// Mass score upload functions
+	bool ForceUploadPBsForChart(const std::string& ck, bool startNow = false);
+	bool ForceUploadPBsForPack(const std::string& pack, bool startNow = false);
+	bool ForceUploadAllPBs();
+	bool InitialScoreSync();
+
+	void GetChartLeaderboard(const std::string& chartkey,
+							 LuaReference& ref = EMPTY_REFERENCE)
+	{
+		GetChartLeaderboardRequest(chartkey, ref);
+	}
+	void GetReplayData(const std::string& scorekey,
+					   int userid,
+					   const std::string& username,
+					   const std::string& chartkey,
+					   LuaReference& callback = EMPTY_REFERENCE)
+	{
+		GetReplayDataRequest(scorekey, userid, username, chartkey, callback);
+	}
+
+	OnlineTopScore GetTopSkillsetScore(unsigned int rank,
+									   Skillset ss,
+									   bool& result);
+	float GetSkillsetRating(Skillset ss);
+	int GetSkillsetRank(Skillset ss);
 
 	DownloadablePackPagination& GetPackPagination(
 	  const std::string& searchString,
@@ -453,6 +641,10 @@ class DownloadManager
 	  int perPage,
 	  const std::string& sortBy,
 	  bool sortIsAsc);
+	// comp: packs that contain a song whose name matches songName
+	DownloadablePackPagination& GetPackPaginationBySong(
+	  const std::string& songName,
+	  int perPage);
 	std::shared_ptr<Download> DownloadAndInstallPack(const std::string& url,
 													 std::string filename = "");
 	std::shared_ptr<Download> DownloadAndInstallPack(DownloadablePack* pack,
@@ -464,15 +656,54 @@ class DownloadManager
 	void DownloadImage(const std::string& url,
 					   LuaReference& callback = EMPTY_REFERENCE);
 
-	// Opens comp's GitHub pages in the browser
+	bool OpenSitePage(const std::string& path);
 	bool OpenProjectPage(const std::string& path);
+
+	bool ShowPackPage(int packid) {
+		return OpenSitePage(fmt::format("/packs/{}", packid));
+	}
+	bool ShowUserPage(const std::string& username){
+		return OpenSitePage(fmt::format("/users/{}", username));
+	}
+	bool ShowScorePage(const std::string& username, int scoreid)
+	{
+		return OpenSitePage(
+		  fmt::format("/users/{}/scores/{}", username, scoreid));
+	}
 	bool ShowBugReportSite();
+	bool ShowEditorSite();
 	bool ShowProjectReleases() {
 		return OpenProjectPage("/releases");
 	}
 	bool ShowProjectSite() {
 		return OpenProjectPage("");
 	}
+
+	/////
+	// User session
+	// Session cookie content
+	std::string authToken{ "" };
+	// Currently logged in username
+	std::string sessionUser{ "" };
+	// Leaderboard ranks for logged in user by skillset
+	std::map<Skillset, int> sessionRanks{};
+	// Online profile skillset ratings
+	std::map<Skillset, double> sessionRatings{};
+
+	/////
+	// Score uploads
+	std::deque<HighScore*> ScoreUploadSequentialQueue;
+	unsigned int sequentialScoreUploadTotalWorkload{ 0 };
+
+	/////
+	// Goal uploads
+	std::deque<ScoreGoal*> GoalUploadSequentialQueue;
+	unsigned int sequentialGoalUploadTotalWorkload{ 0 };
+
+	/////
+	// Favorite uploads
+	std::deque<std::string> FavoriteUploadSequentialQueue;
+	unsigned int sequentialFavoriteUploadTotalWorkload{ 0 };
 
 	/////
 	// Pack downloads
@@ -490,9 +721,27 @@ class DownloadManager
 	// (tag_name, list of pack ids) -- we use this for bundles
 	std::unordered_map<std::string, std::set<int>> tagPacks;
 
+	/////
+	// Chart leaderboards
+	std::map<std::string, std::vector<OnlineScore>> chartLeaderboards{};
+	std::map<Skillset, std::vector<OnlineTopScore>> topScores{};
+	std::set<std::string> unrankedCharts{};
+	bool currentrateonly = false;
+	bool topscoresonly = true;
+	bool validonly = true;
+
+	/////
+	// Misc information
+	// Last version according to server (Or current if non was obtained)
+	std::string lastVersion{ "" };
+	std::string countryCode{ "" };
+
   private:
+	// Events
+	void OnLogin();
+
 	// Checks for generic response codes where we have consistent behavior
-	// status 401/403 - log it
+	// status 401 - log out the user, cancel uploads
 	bool HandleAuthErrorResponse(const std::string& endpoint, HTTPRequest& req);
 	// status 429 - requeue the request, wait a while
 	bool HandleRatelimitResponse(const std::string& endpoint, HTTPRequest& req);
@@ -508,6 +757,46 @@ class DownloadManager
 	  std::function<void()> if401 = []() {},
 	  std::function<void()> if429 = []() {});
 
+
+	// Specialized API Requests
+	void LoginRequest(const std::string& username,
+					  const std::string& password,
+					  std::function<void(bool)> done);
+	void GetRankedChartkeysRequest(std::function<void(void)> callback,
+								   const DateTime start,
+								   const DateTime end);
+	void AddFavoriteRequest(const std::string& chartKey);
+	void RemoveFavoriteRequest(const std::string& chartKey);
+	void GetFavoritesRequest(
+	  std::function<void(std::set<std::string>)> onSuccess,
+	  const DateTime start,
+	  const DateTime end);
+	void AddGoalRequest(ScoreGoal* goal);
+	void UpdateGoalRequest(ScoreGoal* goal);
+	void RemoveGoalRequest(ScoreGoal* goal, bool oldGoal);
+	void GetGoalsRequest(std::function<void(std::vector<ScoreGoal>)> onSuccess,
+						 const DateTime start,
+						 const DateTime end);
+	void AddPlaylistRequest(const std::string& name);
+	void UpdatePlaylistRequest(const std::string& name);
+	void RemovePlaylistRequest(const std::string& name);
+	void GetPlaylistsRequest(
+	  std::function<void(std::unordered_map<std::string, Playlist>)> onSuccess,
+	  const DateTime start,
+	  const DateTime end);
+	void GetPlaylistRequest(std::function<void(Playlist)> onSuccess, int id);
+	void GetChartLeaderboardRequest(const std::string& chartkey,
+									LuaReference& ref);
+	void GetReplayDataRequest(const std::string& scorekey,
+							  int userid,
+							  const std::string& username,
+							  const std::string& chartkey,
+							  LuaReference& callback);
+
+	void RefreshUserData();
+	void RequestTop25(Skillset ss);
+	void RefreshLastVersion();
+
 	void GetPackTagsRequest();
 	void CachePacksForTag(const std::string& tag);
 
@@ -519,22 +808,22 @@ class DownloadManager
 	  std::string requestName,
 	  std::vector<std::pair<std::string, std::string>> params,
 	  std::function<void(HTTPRequest&)> done,
-	  bool requireLogin = false,
+	  bool requireLogin = true,
 	  RequestMethod httpMethod = RequestMethod::GET,
 	  bool compressed = false,
 	  bool async = true,
-	  bool withBearer = false);
+	  bool withBearer = true);
 	// To send a request to API based URL, ratelimit at different path
 	HTTPRequest* SendRequest(
 	  std::string requestName,
 	  std::string apiPath,
 	  std::vector<std::pair<std::string, std::string>> params,
 	  std::function<void(HTTPRequest&)> done,
-	  bool requireLogin = false,
+	  bool requireLogin = true,
 	  RequestMethod httpMethod = RequestMethod::GET,
 	  bool compressed = false,
 	  bool async = true,
-	  bool withBearer = false);
+	  bool withBearer = true);
 	// Send a request directly to a given URL, ratelimit at other path
 	HTTPRequest* SendRequestToURL(
 	  std::string url,
@@ -553,11 +842,13 @@ class DownloadManager
 	CURLM* pack_multi_handle = nullptr;
 	CURLM* http_req_handle = nullptr;
 
+	// Currently logging in (Since it's async, to not try twice)
+	bool loggingIn{ false };
+	// comp: pack tag request sent and not failed yet
+	bool packTagsRequested{ false };
 	// Currently in gameplay y/n
 	bool gameplay{ false };
 	bool initialized{ false };
-	// Pack tag request sent and not failed yet
-	bool packTagsRequested{ false };
 
 	float timeSinceLastDownload = 0.F;
 
@@ -565,10 +856,14 @@ class DownloadManager
 	  endpointRatelimitTimestamps{};
 	std::unordered_map<std::string, std::vector<HTTPRequest*>>
 	  ratelimitedRequestQueue{};
+	std::unordered_set<std::string> newlyRankedChartkeys{};
 
 	std::unordered_map<std::string, DownloadableImage*> downloadableImages{};
 
+
+  // old
   public:
+
 	void RefreshPackList(const std::string& url);
 };
 

@@ -603,6 +603,32 @@ Playlist::DeleteChart(int i)
 	chartlist.erase(chartlist.begin() + i);
 }
 
+void
+Playlist::UploadOnline()
+{
+	Locator::getLogger()->info(
+	  "Syncing playlist '{}' (onlineId {}) with online (uploading)...", name, onlineId);
+	if (onlineId == 0) {
+		DLMAN->AddPlaylist(name);
+	}
+	else {
+		DLMAN->UpdatePlaylist(name);
+	}
+}
+
+void
+Playlist::DownloadOnline()
+{
+	Locator::getLogger()->info(
+	  "Syncing playlist '{}' (onlineId {}) with online (downloading)...", name, onlineId);
+	if (onlineId != 0)
+		DLMAN->DownloadPlaylist(name);
+	else
+		Locator::getLogger()->warn(
+		  "The onlineId of playlist '{}' is 0, so it can't be downloaded",
+		  name);
+}
+
 auto
 Playlist::CreateNode() const -> XNode*
 {
@@ -2086,14 +2112,15 @@ class LunaPlaylist : public Luna<Playlist>
 		return 1;
 	}
 
-	// comp: offline stubs; the stock themes still call these
 	static auto UploadOnline(T* p, lua_State* L) -> int
 	{
+		p->UploadOnline();
 		return 0;
 	}
 
 	static auto DownloadOnline(T* p, lua_State* L) -> int
 	{
+		p->DownloadOnline();
 		return 0;
 	}
 

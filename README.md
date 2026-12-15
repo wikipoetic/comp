@@ -36,8 +36,17 @@ comp is an offline fork of [Etterna](https://github.com/etternagame/etterna)
 - **Avatars from anywhere**: "+ Add from file" on the avatar page picks an
   image with the normal file dialog.
 
-comp is fully offline: no accounts, no online leaderboards, no multiplayer,
-no uploads. Pack and chart downloads still work.
+- **Etterna Online, if you want it**: turn it on and log in with your
+  EtternaOnline account; every score you set uploads with its replay, like
+  in Etterna, and your online rank and the chart leaderboards come back.
+- **Find a pack by song**: the pack downloader searches by pack name or by
+  the name of a song in the pack (Tab switches).
+- **Chart preview**: watch the chart scroll with the music in song select
+  (Preview tab, Space, or click the density graph). It can be turned off.
+
+comp is offline until you turn Etterna Online on (it's off by default): no
+account, no uploads, no account requests. Multiplayer isn't there either way.
+Pack and chart downloads always work.
 
 ## Install
 
@@ -73,6 +82,9 @@ copied.
 | Song select, settings icon, **Presets** page | Playfield presets, the Chart Dan and Player Stats playfield elements, accent colour, skin (Default/Christmas), snow in gameplay, auto Christmas in December, **Discord Rich Presence** and **Import Maps**. |
 | Song select, your avatar, **Avatar** page | **+ Add from file** copies a picture of your choice into `Assets/Avatars` and uses it. |
 | Results screen, bottom strip | Rating change, the skillset that moved most, your best on this chart and rate, dan change. |
+| Settings, **Presets** page, **comp Online** | **Etterna Online** on/off, **Account** (log in with your EtternaOnline email and password, or Ctrl+L in song select; the login is saved per profile), **Upload Scores** (sends the personal bests EtternaOnline doesn't have yet). |
+| Song select, **Downloads** | Type a search and press Enter. The switch next to the search box (or Tab) picks **Pack name** or **Song name**; with a song search, hover a pack to see which of its songs matched. |
+| Song select, **Preview** tab, **Space** or a click on the density graph | Chart preview with the music from the start of the song, your rate and your mods. Settings > Presets > comp Song Select > Chart Preview turns it off. |
 
 Your stats live in `Save/LocalProfiles/<profile>/comp_stats.db` (SQLite).
 Scores you already have are added to it the first time you open the stats

@@ -231,6 +231,8 @@ compConfig = create_setting("compConfig", "compConfig.lua", {
     ChristmasInDecember = false,
     -- font family (see 38 comp_fonts.lua)
     Font = "inter",
+    -- song select: chart preview (Preview tab, Space, click the graph)
+    ChartPreview = true,
     -- theme: accent colours and animation (see 37 comp_theme.lua)
     Theme = {Colors = "#F4B6C8", Mode = "solid", Speed = 1, Preset = "Sakura"},
     -- Discord Rich Presence (see 32 comp_discord.lua); every key must be here

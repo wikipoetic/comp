@@ -278,6 +278,9 @@ local panel = Def.ActorFrame {
     CompDanSearchOpenMessageCommand = function(self)
         self:finishtweening():smooth(0.12):diffusealpha(0):x(W)
     end,
+    CompChartPreviewShownMessageCommand = function(self)
+        self:finishtweening():smooth(0.12):diffusealpha(0):x(W)
+    end,
     GeneralTabSetMessageCommand = function(self)
         self:finishtweening():smooth(0.12):diffusealpha(1):x(panelX)
     end,
@@ -369,6 +372,24 @@ panel[#panel + 1] = Def.ActorMultiVertex {
     InitCommand = function(self) self:xy(px(24), graphY) self:SetDrawState {Mode = "DrawMode_QuadStrip"} end,
 }
 panel[#panel + 1] = U.text {name = "PeakNPS", x = px(24) + inner - px(8), y = graphY + px(12), zoom = z(12), color = U.DIM, align = 1}
+-- click the graph: chart preview (when it's on)
+panel[#panel + 1] = U.text {name = "PreviewHint", x = px(32), y = graphY + px(12), zoom = z(12), color = U.DIM,
+    init = function(self) self:visible(COMP.preview.enabled()) self:settext("click to preview") end}
+panel[#panel + 1] = UIElements.QuadButton(1) .. {
+    InitCommand = function(self) self:halign(0):valign(0):xy(px(24), graphY):zoomto(inner, graphH):diffusealpha(0) end,
+    MouseOverCommand = function(self)
+        if COMP.preview.enabled() then self:GetParent():GetChild("PreviewHint"):diffuse(U.TEXT) end
+    end,
+    MouseOutCommand = function(self) self:GetParent():GetChild("PreviewHint"):diffuse(U.DIM) end,
+    MouseDownCommand = function(self, p)
+        if p.event == "DeviceButton_left mouse button" and COMP.preview.enabled() then
+            MESSAGEMAN:Broadcast("CompChartPreviewToggle")
+        end
+    end,
+}
+panel.CompChartPreviewSwitchedMessageCommand = function(self, p)
+    self:GetChild("PreviewHint"):visible(p and p.enabled or false)
+end
 
 -- skillset bars, two columns
 local skY = graphY + graphH + px(26)
@@ -566,6 +587,11 @@ panel.BeginCommand = function(self)
             return
         end
         if event.type ~= "InputEventType_FirstPress" then return end
+        -- Space: chart preview on/off
+        if key == "DeviceButton_space" and COMP.preview.enabled() then
+            MESSAGEMAN:Broadcast("CompChartPreviewToggle")
+            return
+        end
         local dir = (b == "Up" or b == "MenuUp") and -1 or ((b == "Down" or b == "MenuDown") and 1 or nil)
         if dir == nil then return end
         local now = GetTimeSinceStart()
@@ -605,6 +631,7 @@ if DS then
         end,
         GeneralTabSetMessageCommand = function(self) self:finishtweening():smooth(0.12):diffusealpha(0):x(W) end,
         PlayerInfoFrameTabSetMessageCommand = function(self) self:finishtweening():smooth(0.12):diffusealpha(0):x(W) end,
+        CompChartPreviewShownMessageCommand = function(self) self:finishtweening():smooth(0.12):diffusealpha(0):x(W) end,
         CompDanSearchChangedMessageCommand = function(self) self:playcommand("Refresh") end,
         CurrentRateChangedMessageCommand = function(self) self:playcommand("Refresh") end,
         -- the index fills while the panel is open
@@ -760,6 +787,230 @@ if DS then
     t[#t + 1] = dp
 end
 
+---------------------------------------------------------------- chart preview
+-- The chart scrolls with the music, from the start of the song. Opens from
+-- the Preview tab, Space, or a click on the density graph; Settings >
+-- Presets > comp Song Select turns it off. Uses Rebirth's preview switch
+-- (SCUFF.preview) so the wheel leaves the music to the preview.
+
+local CP = COMP.preview
+CP.open = false
+-- a preview left open when the song started must not keep the wheel quiet
+SCUFF.preview.active = false
+SCUFF.preview.resetmusic = false
+
+local function restartPreviewMusic()
+    local top = SCREENMAN:GetTopScreen()
+    if top and top.PlayCurrentSongSampleMusic and GAMESTATE:GetCurrentSong() then
+        SCUFF.preview.resetmusic = true
+        SOUND:StopMusic()
+        -- forced, accurate sync, the whole song
+        top:PlayCurrentSongSampleMusic(true, true)
+    end
+end
+
+do
+    local cp = Def.ActorFrame {
+        Name = "ChartPreviewPanel",
+        InitCommand = function(self) self:xy(W, TOP + pad):diffusealpha(0) end,
+        CompChartPreviewToggleMessageCommand = function(self)
+            if CP.open then
+                MESSAGEMAN:Broadcast("GeneralTabSet")
+                return
+            end
+            if not CP.enabled() or GAMESTATE:GetCurrentSong() == nil then return end
+            CP.open = true
+            SCUFF.preview.active = true
+            self:finishtweening():smooth(0.12):diffusealpha(1):x(panelX)
+            self:playcommand("Load")
+            restartPreviewMusic()
+            MESSAGEMAN:Broadcast("CompChartPreviewShown")
+        end,
+        CloseCommand = function(self)
+            if not CP.open then return end
+            CP.open = false
+            SCUFF.preview.active = false
+            SCUFF.preview.resetmusic = false
+            self:finishtweening():smooth(0.12):diffusealpha(0):x(W)
+        end,
+        GeneralTabSetMessageCommand = function(self) self:playcommand("Close") end,
+        PlayerInfoFrameTabSetMessageCommand = function(self) self:playcommand("Close") end,
+        CompDanSearchOpenMessageCommand = function(self) self:playcommand("Close") end,
+        CompChartPreviewCloseMessageCommand = function(self)
+            if CP.open then MESSAGEMAN:Broadcast("GeneralTabSet") end
+        end,
+        WheelSettledMessageCommand = function(self, p)
+            if not CP.open then return end
+            if GAMESTATE:GetCurrentSong() == nil then
+                MESSAGEMAN:Broadcast("GeneralTabSet")
+                return
+            end
+            self:playcommand("Load")
+            restartPreviewMusic()
+        end,
+        ChangedStepsMessageCommand = function(self)
+            if not CP.open then return end
+            local before = self.music
+            self:playcommand("Load")
+            -- .ssc charts can each have their own music
+            if self.music ~= before then restartPreviewMusic() end
+        end,
+        CurrentRateChangedMessageCommand = function(self)
+            if CP.open then self:playcommand("Load") end
+        end,
+        LoadCommand = function(self)
+            local steps = GAMESTATE:GetCurrentSteps()
+            self.music = steps and steps:GetPreviewMusicPath() or nil
+        end,
+        -- right click anywhere on it pauses the music, like the wheel side
+        MouseClickPressMessageCommand = function(self, p)
+            if CP.open and p and p.button == "DeviceButton_right mouse button" and isOver(self:GetChild("BG")) then
+                SCREENMAN:GetTopScreen():PauseSampleMusic()
+            end
+        end,
+    }
+    cp[#cp + 1] = U.rect(0, 0, panelW, ph, U.alpha(U.SURFACE, 0.96), "BG")
+    cp[#cp + 1] = U.rect(0, 0, px(48), px(3), "accent")
+    cp[#cp + 1] = U.text {x = px(24), y = px(36), zoom = z(28), large = true, color = U.TEXT, text = "Chart preview"}
+    cp[#cp + 1] = U.text {x = px(24), y = px(70), zoom = z(14), color = U.DIM, maxwidth = inner,
+        text = "The chart scrolls with the music from the start, at your rate and with your mods."}
+
+    -- the lane on the left
+    local laneX, laneY = px(24), px(100)
+    local laneW = math.min(inner * 0.5, px(560))
+    local laneH = ph - laneY - px(56)
+    local receptorGap = px(70)
+    local RECEPTOR_Y = 164 -- Rebirth's ReceptorArrowsYStandard (comp's notefield)
+    cp[#cp + 1] = U.rect(laneX, laneY, laneW, laneH, U.alpha(U.BASE, 0.9))
+    cp[#cp + 1] = U.rect(laneX, laneY, laneW, 1, U.LINE)
+    cp[#cp + 1] = U.rect(laneX, laneY + laneH - 1, laneW, 1, U.LINE)
+
+    cp[#cp + 1] = Def.NoteFieldPreview {
+        Name = "NoteField",
+        DrawDistanceBeforeTargetsPixels = laneH,
+        DrawDistanceAfterTargetsPixels = 0, -- notes vanish at the receptors
+        InitCommand = function(self)
+            self:xy(laneX + laneW / 2, laneY + receptorGap + RECEPTOR_Y)
+            self:SetFollowPlayerOptions(true) -- your mods, mirror included
+            self:SetUpdateFunction(function() ArrowEffects.Update() end)
+        end,
+        LoadCommand = function(self)
+            local steps = GAMESTATE:GetCurrentSteps()
+            if steps then self:LoadNoteData(steps, true) else self:LoadDummyNoteData() end
+            -- fit the style's width into the lane
+            local style = GAMESTATE:GetCurrentStyle()
+            local width = style and style:GetWidth() or 256
+            local zoom = math.min(1, (laneW - px(24)) / width)
+            self:zoom(zoom)
+            self:SetConstantMini(ReceptorSizeToMini(zoom))
+            local reverse = getPlayerOptions():UsingReverse()
+            -- receptors a little inside the top (bottom with reverse) of the lane
+            local recY = reverse and (laneY + laneH - receptorGap) or (laneY + receptorGap)
+            self:y(recY + (reverse and -RECEPTOR_Y or RECEPTOR_Y) * zoom)
+            self:UpdateYReversePixels(0)
+            self:UpdateDrawDistance(0, math.floor((laneH - receptorGap) / zoom))
+        end,
+        OptionUpdatedMessageCommand = function(self, p)
+            -- mods that change the notes or the direction apply at once
+            local reload = {Mirror = true, Turn = true, ["Pattern Transform"] = true, ["Hold Transform"] = true,
+                Remove = true, Insert = true, Mines = true, ["Scroll Direction"] = true}
+            if CP.open and p and reload[p.name] then self:playcommand("Load") end
+        end,
+    }
+
+    -- the song on the right
+    local rx = laneX + laneW + px(24)
+    local rw = inner - laneW - px(24)
+    cp[#cp + 1] = U.text {name = "Title", x = rx, y = laneY + px(18), zoom = z(24), large = true, color = U.TEXT, maxwidth = rw}
+    cp[#cp + 1] = U.text {name = "Artist", x = rx, y = laneY + px(50), zoom = z(15), color = U.DIM, maxwidth = rw}
+    cp[#cp + 1] = U.text {name = "Chart", x = rx, y = laneY + px(76), zoom = z(15), color = "accent", maxwidth = rw}
+    cp[#cp + 1] = U.rect(rx, laneY + px(100), rw, 1, U.LINE)
+    cp[#cp + 1] = U.text {x = rx, y = laneY + px(124), zoom = z(12), color = U.DIM, text = U.spaced("MSD")}
+    cp[#cp + 1] = U.text {name = "MSD", x = rx, y = laneY + px(160), zoom = z(36), large = true, color = U.TEXT}
+    cp[#cp + 1] = U.text {x = rx + rw * 0.5, y = laneY + px(124), zoom = z(12), color = U.DIM, text = U.spaced("Rate")}
+    cp[#cp + 1] = U.text {name = "Rate", x = rx + rw * 0.5, y = laneY + px(160), zoom = z(36), large = true, color = U.TEXT}
+    cp[#cp + 1] = U.text {name = "Dan", x = rx, y = laneY + px(198), zoom = z(15), color = U.DIM, maxwidth = rw}
+
+    -- where the song is: time, a bar, and the density graph with a playhead
+    local gy = laneY + px(240)
+    local gh = px(110)
+    cp[#cp + 1] = U.text {name = "Time", x = rx, y = gy, zoom = z(16), color = U.TEXT}
+    cp[#cp + 1] = U.text {name = "Left", x = rx + rw, y = gy, zoom = z(14), color = U.DIM, align = 1}
+    cp[#cp + 1] = U.bar(rx, gy + px(18), rw, px(4), "Progress", true)
+    cp[#cp + 1] = U.rect(rx, gy + px(34), rw, gh, U.alpha(U.SURFACE2, 0.6))
+    cp[#cp + 1] = Def.ActorMultiVertex {
+        Name = "Density",
+        InitCommand = function(self) self:xy(rx, gy + px(34)) self:SetDrawState {Mode = "DrawMode_QuadStrip"} end,
+    }
+    cp[#cp + 1] = U.rect(rx, gy + px(34), px(2), gh, U.TEXT, "Playhead")
+    cp[#cp + 1] = UIElements.QuadButton(1) .. {
+        -- click the graph: nothing to seek to yet, so it just pauses/resumes
+        InitCommand = function(self) self:halign(0):valign(0):xy(rx, gy + px(34)):zoomto(rw, gh):diffusealpha(0) end,
+        MouseDownCommand = function(self, p)
+            if CP.open and p.event == "DeviceButton_left mouse button" then
+                SCREENMAN:GetTopScreen():PauseSampleMusic()
+            end
+        end,
+    }
+
+    cp[#cp + 1] = U.text {x = rx, y = ph - px(84), zoom = z(13), color = U.FAINT, maxwidth = rw,
+        text = "Space or Preview: close  ·  right click or click the graph: pause"}
+    cp[#cp + 1] = U.text {x = rx, y = ph - px(58), zoom = z(13), color = U.FAINT, maxwidth = rw,
+        text = "Up Up / Down Down: difficulty  ·  EffectUp/Down: rate"}
+    cp[#cp + 1] = U.text {x = px(24), y = ph - px(26), zoom = z(13), color = U.FAINT, maxwidth = inner,
+        text = "Mods from your playfield (mirror, scroll direction, receptor size) apply to the preview too."}
+
+    -- text and graph for the chart
+    local songLength = 1
+    local previous = cp.LoadCommand
+    cp.LoadCommand = function(self)
+        previous(self)
+        local song, steps = GAMESTATE:GetCurrentSong(), GAMESTATE:GetCurrentSteps()
+        if song == nil then return end
+        local r = rate()
+        self:GetChild("Title"):settext(song:GetDisplayMainTitle())
+        self:GetChild("Artist"):settext(song:GetDisplayArtist() .. "   ·   " .. song:GetGroupName())
+        if steps == nil then return end
+        local name = COMP.importedChartName and COMP.importedChartName(steps) or getDifficulty(steps:GetDifficulty())
+        self:GetChild("Chart"):settext(name .. (steps:GetAuthorCredit() ~= "" and ("  ·  " .. steps:GetAuthorCredit()) or ""))
+        self:GetChild("MSD"):settextf("%.2f", steps:GetMSD(r, 1))
+        self:GetChild("Rate"):settext(COMP.rates.text(r))
+        local cd = danFor(steps)
+        self:GetChild("Dan"):settext(cd and (COMP.dans.name(cd.dan, cd.family) .. " dan") or "")
+        songLength = math.max(1, steps:GetLastSecond())
+
+        local vec = steps:GetCDGraphVectors(math.max(0.05, r))
+        local nps = vec and vec[1] or {}
+        local verts, peak = {}, 1
+        for _, v in ipairs(nps) do peak = math.max(peak, v * 2) end
+        local n = #nps
+        for i, v in ipairs(nps) do
+            local x = n > 1 and (i - 1) / (n - 1) * rw or 0
+            local y = gh - (v * 2) / peak * (gh - px(8))
+            local c = COMP.theme.colorFor(panelX + rx + x, 0)
+            verts[#verts + 1] = {{x, y, 0}, {c[1], c[2], c[3], 0.85}}
+            verts[#verts + 1] = {{x, gh, 0}, {c[1], c[2], c[3], 0.12}}
+        end
+        self:GetChild("Density"):SetVertices(verts)
+    end
+    cp.OnCommand = function(self)
+        -- follow the music: time, bar and playhead
+        self:SetUpdateFunction(function(self)
+            if not CP.open then return end
+            local pos = GAMESTATE:GetSongPosition()
+            local sec = pos and pos:GetMusicSeconds() or 0
+            local frac = math.max(0, math.min(1, sec / songLength))
+            local r = rate()
+            self:GetChild("Time"):settext(SecondsToMMSS(math.max(0, sec) / r))
+            self:GetChild("Left"):settext("-" .. SecondsToMMSS(math.max(0, songLength - sec) / r))
+            self:GetChild("Progress"):playcommand("SetBar", {fraction = frac})
+            self:GetChild("Playhead"):x(rx + frac * (rw - px(2)))
+        end)
+        self:SetUpdateFunctionInterval(1 / 30)
+    end
+    t[#t + 1] = cp
+end
+
 ---------------------------------------------------------------- top bar
 
 local bar = Def.ActorFrame {Name = "CompTopBar"}
@@ -770,11 +1021,36 @@ bar[#bar + 1] = Def.Sprite {
     InitCommand = function(self) self:halign(0):valign(0.5):xy(pad, TOP / 2):zoomto(px(58), px(58)) end,
 }
 bar[#bar + 1] = U.text {x = pad + px(70), y = TOP / 2, zoom = z(30), large = true, color = "accent", text = "comp"}
+-- Etterna Online status under the wordmark (nothing while it's off)
+bar[#bar + 1] = U.text {name = "OnlineStatus", x = pad + px(72), y = TOP / 2 + px(30), zoom = z(12), color = U.DIM, maxwidth = px(150),
+    init = function(self) self:settext(COMP.online.statusText()) end} .. {
+    LoginMessageCommand = function(self) self:queuecommand("Refresh") end,
+    LogOutMessageCommand = function(self) self:queuecommand("Refresh") end,
+    LoginFailedMessageCommand = function(self) self:queuecommand("Refresh") end,
+    OnlineUpdateMessageCommand = function(self) self:queuecommand("Refresh") end,
+    CompOnlineToggledMessageCommand = function(self) self:queuecommand("Refresh") end,
+    RefreshCommand = function(self)
+        self:settext(COMP.online.statusText())
+        self:diffuse(COMP.online.loggedIn() and U.TEXT or U.DIM)
+    end,
+}
 
+local function openPreview()
+    if CP.open then
+        MESSAGEMAN:Broadcast("GeneralTabSet")
+    else
+        -- back to the song first (closes Search, Downloads, Settings)
+        MESSAGEMAN:Broadcast("GeneralTabSet")
+        MESSAGEMAN:Broadcast("CompChartPreviewToggle")
+    end
+end
+
+-- {label, what a click does, shown?}
 local navItems = {
     {"Play", function() MESSAGEMAN:Broadcast("GeneralTabSet") end},
     {"Search", function() MESSAGEMAN:Broadcast("PlayerInfoFrameTabSet", {tab = "Search"}) end},
     {"Dans", function() MESSAGEMAN:Broadcast("CompDanSearchOpen") end},
+    {"Preview", openPreview, function() return COMP.preview.enabled() end},
     {"Stats", function() COMP.openStats() end},
     {"Profile", function() COMP.openProfile() end},
     {"Lookup", function()
@@ -785,19 +1061,46 @@ local navItems = {
     {"Settings", function() MESSAGEMAN:Broadcast("PlayerInfoFrameTabSet", {tab = "Settings"}) end},
     {"Exit", function() SCREENMAN:GetTopScreen():Cancel() end},
 }
+local NAV = {}
+for i, item in ipairs(navItems) do NAV[item[1]] = i end
 local navX = pad + px(230)
-local navW = px(118)
+local cardW = px(430)
+-- tabs keep to the room left of the profile card (narrow screens squeeze them)
+local navRoom = W - pad - cardW - px(12) - navX
+local function navShown(item) return item[3] == nil or item[3]() end
+local function navLayout()
+    local shown = 0
+    for _, item in ipairs(navItems) do if navShown(item) then shown = shown + 1 end end
+    local w = math.min(px(118), navRoom / math.max(1, shown))
+    local slots, n = {}, 0
+    for i, item in ipairs(navItems) do
+        if navShown(item) then slots[i] = n n = n + 1 end
+    end
+    return slots, w
+end
+local navSlots, navW = navLayout()
 local activeNav = 1
 for i, item in ipairs(navItems) do
     bar[#bar + 1] = Def.ActorFrame {
         Name = "Nav" .. i,
-        InitCommand = function(self) self:xy(navX + (i - 1) * navW, 0) self:playcommand("Look") end,
-        GeneralTabSetMessageCommand = function(self) activeNav = 1 self:playcommand("Look") end,
-        CompDanSearchOpenMessageCommand = function(self) activeNav = 3 self:playcommand("Look") end,
+        InitCommand = function(self) self:playcommand("Place") self:playcommand("Look") end,
+        PlaceCommand = function(self)
+            self:visible(navSlots[i] ~= nil)
+            self:xy(navX + (navSlots[i] or 0) * navW, 0)
+            self:GetChild("Label"):x(navW / 2):maxwidth((navW - px(8)) / z(17))
+            self:GetChild("Under"):x(navW * 0.2):zoomto(navW * 0.6, px(3))
+            self:GetChild("Hit"):zoomto(navW, TOP)
+        end,
+        CompChartPreviewSwitchedMessageCommand = function(self)
+            navSlots, navW = navLayout()
+            self:playcommand("Place")
+        end,
+        GeneralTabSetMessageCommand = function(self) activeNav = NAV.Play self:playcommand("Look") end,
+        CompDanSearchOpenMessageCommand = function(self) activeNav = NAV.Dans self:playcommand("Look") end,
+        CompChartPreviewShownMessageCommand = function(self) activeNav = NAV.Preview self:playcommand("Look") end,
         CompDanSearchChangedMessageCommand = function(self) self:playcommand("Look") end,
         PlayerInfoFrameTabSetMessageCommand = function(self, p)
-            local map = {Search = 2, Downloads = 7, Settings = 8}
-            activeNav = p and map[p.tab] or 0
+            activeNav = p and NAV[p.tab] or 0
             self:playcommand("Look")
         end,
         LookCommand = function(self)
@@ -812,6 +1115,7 @@ for i, item in ipairs(navItems) do
         U.text {name = "Label", x = navW / 2, y = TOP / 2, zoom = z(17), color = U.DIM, align = 0.5, text = item[1]},
         U.rect(navW * 0.2, TOP - px(4), navW * 0.6, px(3), "accent", "Under"),
         UIElements.QuadButton(1) .. {
+            Name = "Hit",
             InitCommand = function(self) self:halign(0):valign(0):zoomto(navW, TOP):diffusealpha(0) end,
             MouseOverCommand = function(self) self:GetParent():GetChild("Label"):diffuse(U.TEXT) end,
             MouseOutCommand = function(self) self:GetParent():playcommand("Look") end,
@@ -823,7 +1127,6 @@ for i, item in ipairs(navItems) do
 end
 
 -- compact profile on the right: click for the avatar page
-local cardW = px(430)
 bar[#bar + 1] = COMP.profile.cardActor(cardW, TOP - px(16), {badges = 3, name = "MiniCard"}) .. {
     OnCommand = function(self) self:xy(W - pad - cardW, px(8)) end,
 }

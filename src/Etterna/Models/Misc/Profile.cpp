@@ -503,6 +503,7 @@ Profile::AddGoal(const std::string& ck)
 
 	goal.CheckVacuity();
 	goalmap[ck].Add(goal);
+	DLMAN->AddGoal(&goalmap[ck].goals.back());
 	FillGoalTable();
 	MESSAGEMAN->Broadcast("GoalTableRefresh");
 	return true;
@@ -632,6 +633,22 @@ ScoreGoal::CheckVacuity()
 		vacuous = false;
 }
 
+void
+ScoreGoal::UploadIfNotVacuous()
+{
+	if (!vacuous || !timeachieved.GetString().empty())
+		DLMAN->UpdateGoal(this);
+}
+
+void
+ScoreGoal::ReUploadIfNotVacuous()
+{
+	if (!vacuous) {
+		DLMAN->RemoveGoal(this, true);
+		DLMAN->AddGoal(this);
+	}
+}
+
 // aaa too lazy to write comparators rn -mina
 ScoreGoal&
 Profile::GetLowestGoalForRate(const std::string& ck, float rate)
@@ -668,6 +685,7 @@ Profile::SetAnyAchievedGoals(const std::string& ck,
 			tmp.achieved = true;
 			tmp.timeachieved = pscore.GetDateTime();
 			tmp.scorekey = pscore.GetScoreKey();
+			DLMAN->UpdateGoal(&tmp);
 		}
 	}
 }
@@ -678,6 +696,7 @@ Profile::RemoveGoal(const std::string& ck, DateTime assigned)
 	auto& sgv = goalmap.at(ck).Get();
 	for (size_t i = 0; i < sgv.size(); ++i) {
 		if (sgv[i].timeassigned == assigned) {
+			DLMAN->RemoveGoal(&sgv[i]);
 			sgv.erase(sgv.begin() + i);
 
 			// remove goal from data structures
@@ -1280,6 +1299,7 @@ class LunaScoreGoal : public Luna<ScoreGoal>
 			p->oldrate = p->rate;
 			p->rate = newrate;
 			p->CheckVacuity();
+			p->ReUploadIfNotVacuous();
 		}
 		return 1;
 	}
@@ -1314,6 +1334,7 @@ class LunaScoreGoal : public Luna<ScoreGoal>
 			p->oldpercent = p->percent;
 			p->percent = newpercent;
 			p->CheckVacuity();
+			p->ReUploadIfNotVacuous();
 		}
 		return 1;
 	}
@@ -1324,6 +1345,8 @@ class LunaScoreGoal : public Luna<ScoreGoal>
 			auto newpriority = IArg(1);
 			CLAMP(newpriority, 1, 100);
 			p->priority = newpriority;
+			// priority doesnt matter online
+			// p->UploadIfNotVacuous();
 		}
 		return 1;
 	}

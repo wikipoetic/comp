@@ -7447,6 +7447,17 @@ local function rightFrame()
 
                     self:playcommand("DrawRow")
                 end,
+                -- comp: rows whose value follows the EtternaOnline login redraw by themselves
+                -- (the login finishes after the row was drawn)
+                CompOnlineRedrawCommand = function(self)
+                    if optionDef ~= nil and optionDef.RedrawOnOnlineChange then
+                        self:playcommand("DrawRow")
+                    end
+                end,
+                LoginMessageCommand = function(self) self:playcommand("CompOnlineRedraw") end,
+                LogOutMessageCommand = function(self) self:playcommand("CompOnlineRedraw") end,
+                LoginFailedMessageCommand = function(self) self:playcommand("CompOnlineRedraw") end,
+                CompOnlineToggledMessageCommand = function(self) self:playcommand("CompOnlineRedraw") end,
                 DrawRowCommand = function(self)
                     -- redraw row
                     local leftPairArrows, leftArrow, rightPairArrows, rightArrow, choiceFrame, titleText, categoryTriangle = getRowElements(self)

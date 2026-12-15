@@ -62,13 +62,39 @@ function PackList:GetTotalResults()
     return self.currentPagination:GetTotalResults()
 end
 
+-- comp: search packs by the name of a song in them instead of by pack name
+-- (needs a build with DLMAN:GetPackPaginationBySong)
+function PackList:CanSearchBySong()
+    return DLMAN.GetPackPaginationBySong ~= nil
+end
+
+function PackList:SetSearchBySong(bySong)
+    self.bySong = (not not bySong) and self:CanSearchBySong()
+end
+
+function PackList:IsSearchBySong()
+    return self.bySong
+end
+
+-- for a song search: the matching songs in a pack ("Title - Artist")
+function PackList:GetSongMatches(pack)
+    local p = self.currentPagination
+    if p == nil or p.GetSongMatches == nil or not p:IsSongSearch() then return {} end
+    return p:GetSongMatches(pack)
+end
+
 -- execute a seach. usually this invokes a request unless it is a duplicate
 function PackList:FilterAndSearch(name, tags, tagsMatchAny, perPage)
     self.lastName = name
     self.lastTags = tags
     self.lastPerPage = perPage
     self.tagsMatchAny = not not tagsMatchAny -- this makes nil into a bool
-    self.currentPagination = DLMAN:GetPackPagination(name, tags, self.tagsMatchAny, perPage, self.sortColumn, self.sortIsAscending)
+    if self.bySong and name ~= nil and name:gsub("%s", "") ~= "" then
+        -- song search: relevance order, tags and sorting don't apply
+        self.currentPagination = DLMAN:GetPackPaginationBySong(name, perPage)
+    else
+        self.currentPagination = DLMAN:GetPackPagination(name, tags, self.tagsMatchAny, perPage, self.sortColumn, self.sortIsAscending)
+    end
 
     if not self:IsAwaitingRequest() then
         self.currentPagination:GetResults(whenRequestFinished(self))
@@ -117,6 +143,7 @@ function PackList:new()
     packlist.lastName = ""
     packlist.lastTags = {}
     packlist.lastPerPage = 1
+    packlist.bySong = false
     setmetatable(
         packlist,
         {

@@ -22,6 +22,9 @@ ScreenProfileSave::Input(const InputEventPlus& input)
 void
 ScreenProfileSave::Continue()
 {
+	// clear cached leaderboard scores after gameplay
+	DLMAN->chartLeaderboards.clear();
+
 	SCREENMAN->ZeroNextUpdate();
 
 	StartTransitioningScreen(SM_GoToNextScreen);

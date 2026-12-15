@@ -19,7 +19,9 @@ local ratios = {
     MSDWidth = 80 / 1920, -- approximated max normal width of the MSD since it is center aligned and boundaries need to be made
 
     SearchBGLeftGap = 292 / 1920, -- left edge to left edge
-    SearchBGWidth = 456 / 1920,
+    SearchBGWidth = 340 / 1920, -- comp: narrower, for the Packs/Songs switch
+    SearchModeGap = 10 / 1920, -- comp: search bg to the Packs/Songs switch
+    SearchModeWidth = 127 / 1920,
     SearchBGHeight = 28 / 1080,
     SearchIconLeftGap = 6 / 1920, -- from left edge of search bg to left edge of icon
     SearchIconSize = 23 / 1080, -- it is a square
@@ -45,6 +47,8 @@ local actuals = {
     MSDWidth = ratios.MSDWidth * SCREEN_WIDTH,
     SearchBGLeftGap = ratios.SearchBGLeftGap * SCREEN_WIDTH,
     SearchBGWidth = ratios.SearchBGWidth * SCREEN_WIDTH,
+    SearchModeGap = ratios.SearchModeGap * SCREEN_WIDTH,
+    SearchModeWidth = ratios.SearchModeWidth * SCREEN_WIDTH,
     SearchBGHeight = ratios.SearchBGHeight * SCREEN_HEIGHT,
     SearchIconLeftGap = ratios.SearchIconLeftGap * SCREEN_WIDTH,
     SearchIconSize = ratios.SearchIconSize * SCREEN_HEIGHT,
@@ -87,7 +91,11 @@ local translations = {
     Apply = THEME:GetString("PackDownloader", "Apply"),
     Reset = THEME:GetString("PackDownloader", "Reset"),
     NSFWPack = THEME:GetString("PackDownloader", "NSFWPack"),
-
+    SearchPacks = THEME:GetString("PackDownloader", "SearchPacks"),
+    SearchSongs = THEME:GetString("PackDownloader", "SearchSongs"),
+    SearchModeTip = THEME:GetString("PackDownloader", "SearchModeTip"),
+    SongMatches = THEME:GetString("PackDownloader", "SongMatches"),
+    NoSongPacks = THEME:GetString("PackDownloader", "NoSongPacks"),
 }
 
 local t = Def.ActorFrame {
@@ -482,8 +490,23 @@ local function downloadsList()
                 MouseOverCommand = function(self)
                     if self:IsInvisible() then return end
                     if pack ~= nil then
+                        local lines = {}
                         if pack:IsNSFW() then
-                            TOOLTIP:SetText(translations["NSFWPack"])
+                            lines[#lines + 1] = translations["NSFWPack"]
+                        end
+                        -- comp: a song search says which songs matched
+                        local matches = pl:GetSongMatches(pack)
+                        if #matches > 0 then
+                            lines[#lines + 1] = translations["SongMatches"]
+                            for m = 1, math.min(#matches, 6) do
+                                lines[#lines + 1] = matches[m]
+                            end
+                            if #matches > 6 then
+                                lines[#lines + 1] = string.format("+%d", #matches - 6)
+                            end
+                        end
+                        if #lines > 0 then
+                            TOOLTIP:SetText(table.concat(lines, "\n"))
                             TOOLTIP:Show()
                         end
                     end
@@ -859,6 +882,14 @@ local function downloadsList()
                                 self:playcommand("InvokeSearch")
                                 return
                             end
+
+                            -- comp: Tab switches between pack name and song name search
+                            if btn == "DeviceButton_tab" then
+                                if event.type == "InputEventType_FirstPress" then
+                                    self:playcommand("ToggleSearchMode")
+                                end
+                                return
+                            end
                             
                             -- if ctrl is pressed with a number, let the general tab input handler deal with this
                             if char ~= nil and tonumber(char) and INPUTFILTER:IsControlPressed() then
@@ -910,6 +941,15 @@ local function downloadsList()
             end
             pl:FilterAndSearch(searchstring, tags, tagsMatchAny, itemCount)
             self:playcommand("UpdateItemList")
+        end,
+        -- comp: search packs by pack name or by the name of a song in them
+        ToggleSearchModeCommand = function(self)
+            if not pl:CanSearchBySong() then return end
+            pl:SetSearchBySong(not pl:IsSearchBySong())
+            page = 1
+            self:playcommand("UpdateSearchMode")
+            -- run the typed search again in the new mode
+            self:playcommand("InvokeSearch")
         end,
         UpdateItemListCommand = function(self)
             TOOLTIP:Hide()
@@ -963,7 +1003,49 @@ local function downloadsList()
                 UpdateSearchCommand = function(self)
                     self:settext(searchstring)
                 end,
-            }
+            },
+            -- comp: Packs / Songs switch (Tab)
+            UIElements.TextButton(1, 1, "Common Normal") .. {
+                Name = "SearchMode",
+                InitCommand = function(self)
+                    local txt = self:GetChild("Text")
+                    local bg = self:GetChild("BG")
+                    self:x(actuals.SearchBGWidth + actuals.SearchModeGap)
+                    txt:halign(0.5):x(actuals.SearchModeWidth / 2)
+                    txt:zoom(searchTextSize * 0.8)
+                    txt:maxwidth((actuals.SearchModeWidth - 4) / (searchTextSize * 0.8))
+                    bg:halign(0):zoomto(actuals.SearchModeWidth, actuals.SearchBGHeight)
+                    bg:diffusealpha(0.35)
+                    registerActorToColorConfigElement(txt, "main", "PrimaryText")
+                    self:visible(pl:CanSearchBySong())
+                    self:playcommand("UpdateSearchMode")
+                end,
+                UpdateSearchModeCommand = function(self)
+                    local bySong = pl:IsSearchBySong()
+                    self:GetChild("Text"):settext(bySong and translations["SearchSongs"] or translations["SearchPacks"])
+                    -- the song mode wears the accent so it's clear what's searched
+                    if bySong and COMP ~= nil and COMP.getAccentColor ~= nil then
+                        self:GetChild("BG"):diffuse(COMP.getAccentColor()):diffusealpha(0.55)
+                    else
+                        self:GetChild("BG"):diffuse(color("#FFFFFF")):diffusealpha(0.35)
+                    end
+                end,
+                ClickCommand = function(self, params)
+                    if self:IsInvisible() then return end
+                    if params.update ~= "OnMouseDown" then return end
+                    self:GetParent():GetParent():playcommand("ToggleSearchMode")
+                end,
+                RolloverUpdateCommand = function(self, params)
+                    if self:IsInvisible() then return end
+                    if params.update == "in" then
+                        self:diffusealpha(buttonHoverAlpha)
+                        toolTipOn(translations["SearchModeTip"])
+                    else
+                        self:diffusealpha(1)
+                        TOOLTIP:Hide()
+                    end
+                end,
+            },
         },
         LoadFont("Common Normal") .. {
             Name = "IndexHeader",
@@ -1120,7 +1202,7 @@ local function downloadsList()
                 else
                     if pl:GetTotalResults() == 0 then
                         self:visible(true)
-                        self:settext(translations["NoPacks"])
+                        self:settext(pl:IsSearchBySong() and searchstring ~= "" and translations["NoSongPacks"] or translations["NoPacks"])
                     else
                         self:visible(false)
                     end

@@ -77,6 +77,8 @@ struct Playlist
 	auto GetName() -> std::string { return name; }
 	auto GetAverageRating() -> float;
 	void DeleteChart(int i);
+	void UploadOnline();
+	void DownloadOnline();
 
 	void PushSelf(lua_State* L);
 };

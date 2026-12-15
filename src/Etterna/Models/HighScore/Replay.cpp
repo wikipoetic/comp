@@ -143,6 +143,20 @@ Replay::GetHighScore() const
 		}
 	}
 
+	// for online scores
+	if (o == nullptr) {
+		if (DLMAN->chartLeaderboards.count(chartKey) != 0u) {
+			auto& leaderboard = DLMAN->chartLeaderboards.at(chartKey);
+			auto it = find_if(
+			  leaderboard.begin(), leaderboard.end(), [this](OnlineScore& hs) {
+				  return hs.hs.GetScoreKey() == scoreKey;
+			  });
+			if (it != leaderboard.end()) {
+				o = &it->hs;
+			}
+		}
+	}
+
 	return o;
 }
 

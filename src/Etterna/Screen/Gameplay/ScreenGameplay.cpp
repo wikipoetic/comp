@@ -89,8 +89,14 @@ ScreenGameplay::ScreenGameplay()
 
 	// Unload all Replay Data to prevent some things (if not replaying)
 	if (GamePreferences::m_AutoPlay != PC_REPLAY) {
-		Locator::getLogger()->info("Freeing loaded replay data");
-		SCOREMAN->UnloadAllReplayData();
+		if (DLMAN->ScoreUploadSequentialQueue.empty()) {
+			Locator::getLogger()->info("Freeing loaded replay data");
+			SCOREMAN->UnloadAllReplayData();
+		} else {
+			// scores are still uploading with their replays
+			Locator::getLogger()->info(
+			  "Waiting until later to free loaded replay data");
+		}
 	}
 
 	SONGMAN->UnloadAllCalcDebugOutput();
