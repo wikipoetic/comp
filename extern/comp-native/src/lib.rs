@@ -2,6 +2,8 @@
 //!
 //! - dan-calc (mania-tracker): comp turns a chart into minimal .osu text and
 //!   asks for its dan at a rate.
+//! - the dan index: a library's charts at a few rates, on a queue of its own
+//!   so it never holds up the dans on screen.
 //! - the map importer (convert.rs): osu!lazer, osu! and Quaver mania maps
 //!   into comp's Songs folder, on a background thread.
 //!
@@ -16,7 +18,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use dan_calc::{estimate, Family, Options, PlayedOd};
 
-pub const COMP_DAN_ABI: i32 = 5;
+pub const COMP_DAN_ABI: i32 = 6;
 
 #[repr(C)]
 pub struct CompDanResult {
@@ -329,4 +331,111 @@ pub unsafe extern "C" fn comp_dan_poll(out: *mut CompDanAsyncResult, max: usize)
 #[no_mangle]
 pub extern "C" fn comp_dan_cancel_all() {
     dan_queue().jobs.lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
+// ---------------------------------------------------------------- dan index
+
+/// One rate of one chart from the index queue.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct CompDanIndexResult {
+    pub id: u64,
+    pub rate_index: u32,
+    pub result: CompDanResult,
+}
+
+type IndexJob = (u64, u32, std::sync::Arc<std::ffi::CString>, f64, f64);
+
+struct IndexQueue {
+    jobs: std::sync::Mutex<std::collections::VecDeque<IndexJob>>,
+    ready: std::sync::Mutex<Vec<CompDanIndexResult>>,
+    signal: std::sync::Condvar,
+    /// queued plus running jobs
+    pending: std::sync::atomic::AtomicUsize,
+    workers: usize,
+}
+
+static INDEX_QUEUE: std::sync::OnceLock<&'static IndexQueue> = std::sync::OnceLock::new();
+
+fn index_queue() -> &'static IndexQueue {
+    INDEX_QUEUE.get_or_init(|| {
+        // half the cores: the game's own threads keep theirs
+        let workers = std::thread::available_parallelism().map(|n| n.get() / 2).unwrap_or(2).clamp(1, 8);
+        let q: &'static IndexQueue = Box::leak(Box::new(IndexQueue {
+            jobs: std::sync::Mutex::new(std::collections::VecDeque::new()),
+            ready: std::sync::Mutex::new(Vec::new()),
+            signal: std::sync::Condvar::new(),
+            pending: std::sync::atomic::AtomicUsize::new(0),
+            workers,
+        }));
+        for _ in 0..workers {
+            std::thread::spawn(move || loop {
+                let job = {
+                    let mut jobs = q.jobs.lock().unwrap_or_else(|e| e.into_inner());
+                    while jobs.is_empty() {
+                        jobs = q.signal.wait(jobs).unwrap_or_else(|e| e.into_inner());
+                    }
+                    // oldest first: the index fills in order
+                    jobs.pop_front()
+                };
+                let Some((id, rate_index, text, rate, od)) = job else { continue };
+                let mut r: CompDanResult = unsafe { std::mem::zeroed() };
+                unsafe { comp_dan_estimate(text.as_ptr(), rate, od, &mut r) };
+                q.ready.lock().unwrap_or_else(|e| e.into_inner()).push(CompDanIndexResult { id, rate_index, result: r });
+                q.pending.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            });
+        }
+        q
+    })
+}
+
+/// Queues a chart for the index at `n` rates; each comes back from
+/// comp_dan_index_poll with `id` and its index into `rates`.
+///
+/// # Safety
+/// `osu` must be a NUL-terminated UTF-8 string and `rates` point to `n` values.
+#[no_mangle]
+pub unsafe extern "C" fn comp_dan_index_request(id: u64, osu: *const c_char, rates: *const f64, n: usize, od: f64) -> i32 {
+    if osu.is_null() || rates.is_null() || n == 0 {
+        return 0;
+    }
+    let text = std::sync::Arc::new(CStr::from_ptr(osu).to_owned());
+    let q = index_queue();
+    let mut jobs = q.jobs.lock().unwrap_or_else(|e| e.into_inner());
+    for i in 0..n {
+        jobs.push_back((id, i as u32, text.clone(), *rates.add(i), od));
+    }
+    q.pending.fetch_add(n, std::sync::atomic::Ordering::SeqCst);
+    q.signal.notify_all();
+    1
+}
+
+/// Moves up to `max` finished index results into `out`; returns how many.
+///
+/// # Safety
+/// `out` must point to `max` writable results.
+#[no_mangle]
+pub unsafe extern "C" fn comp_dan_index_poll(out: *mut CompDanIndexResult, max: usize) -> usize {
+    if out.is_null() || max == 0 {
+        return 0;
+    }
+    let q = index_queue();
+    let mut ready = q.ready.lock().unwrap_or_else(|e| e.into_inner());
+    let n = ready.len().min(max);
+    for (i, r) in ready.drain(..n).enumerate() {
+        *out.add(i) = r;
+    }
+    n
+}
+
+/// Index jobs queued or running.
+#[no_mangle]
+pub extern "C" fn comp_dan_index_pending() -> usize {
+    index_queue().pending.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// How many threads work on the index.
+#[no_mangle]
+pub extern "C" fn comp_dan_index_workers() -> usize {
+    index_queue().workers
 }

@@ -45,6 +45,7 @@ local translations = {
     -- comp elements
     CompChartDan = "Chart Dan",
     CompPlayerStats = "Player Stats",
+    CompLiveMSD = "Live MSD",
 }
 
 local uiBGAlpha = 0.6

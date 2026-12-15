@@ -19,6 +19,7 @@
  *     skipped, charts, errors, phase, lastError, found} */
 
 #include "Etterna/Globals/global.h"
+#include "CompNative.h"
 
 #include "Core/Services/Locator.hpp"
 #include "Etterna/Models/Misc/NoteTypes.h"
@@ -67,7 +68,7 @@ NativePath(const std::string& gamePath) -> std::string
 	return path;
 }
 
-constexpr int EXPECTED_ABI = 5;
+constexpr int EXPECTED_ABI = 6;
 constexpr double DAN_OD = 8.0;
 
 struct CompDanResult
@@ -123,6 +124,9 @@ ConvertStartFn convertStartFn = nullptr;
 ConvertStatusFn convertStatusFn = nullptr;
 ConvertDetectFn convertDetectFn = nullptr;
 bool triedLoading = false;
+#ifdef _WIN32
+HMODULE danDll = nullptr;
+#endif
 
 auto
 LoadDanCalc() -> bool
@@ -154,6 +158,7 @@ LoadDanCalc() -> bool
 	  GetProcAddress(dll, "comp_convert_status"));
 	convertDetectFn = reinterpret_cast<ConvertDetectFn>(
 	  GetProcAddress(dll, "comp_convert_detect"));
+	danDll = dll;
 	Locator::getLogger()->info("comp: comp_native.dll loaded");
 	return true;
 #else
@@ -236,6 +241,34 @@ ChartToOsu(Steps& steps) -> std::string
 }
 
 } // namespace
+
+auto
+CompNative::DanCalcLoaded() -> bool
+{
+	return LoadDanCalc();
+}
+
+auto
+CompNative::DanProc(const char* name) -> void*
+{
+#ifdef _WIN32
+	if (!LoadDanCalc() || danDll == nullptr)
+		return nullptr;
+	return reinterpret_cast<void*>(GetProcAddress(danDll, name));
+#else
+	return nullptr;
+#endif
+}
+
+auto
+CompNative::ChartAsOsu(Steps& steps) -> std::string
+{
+	auto text = ChartToOsu(steps);
+	// free the note data again unless the chart is the one in use
+	if (GAMESTATE == nullptr || GAMESTATE->m_pCurSteps != &steps)
+		steps.Compress();
+	return text;
+}
 
 static int
 LuaFunc_CompDanEstimate(lua_State* L)

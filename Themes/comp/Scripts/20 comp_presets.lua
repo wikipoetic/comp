@@ -29,7 +29,7 @@ local SETTING_KEYS = {
     "ComboGlow", "ComboLabel", "ComboTweens", "CBHighlight", "ScreenFilter",
     "TargetGoal", "TargetTrackerMode", "ReceptorSize", "ErrorBarCount",
     -- comp elements (33 comp_elements.lua)
-    "CompChartDan", "CompPlayerStats",
+    "CompChartDan", "CompPlayerStats", "CompLiveMSD",
 }
 
 -- size keys measured in pixels (everything else in GameplaySizes is a zoom)

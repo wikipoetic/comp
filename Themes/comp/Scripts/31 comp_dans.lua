@@ -217,7 +217,7 @@ function D.estimate(untilUnix)
     if not D.available() then
         return {tiles = {}, lnTiles = {}, clears = 0, available = false}
     end
-    local sql = [[SELECT chartkey, rate, wife_j4, unix FROM plays
+    local sql = [[SELECT chartkey, rate, wife_j4, unix, title, difficulty FROM plays
         WHERE keys = 4 AND failed = 0 AND valid = 1 AND cc = 0]]
     local params = {}
     if untilUnix ~= nil then

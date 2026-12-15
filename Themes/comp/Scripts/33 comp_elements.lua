@@ -3,6 +3,8 @@
 --
 --   CompChartDan     the chart's dan badge, dan name and skill tile (4K)
 --   CompPlayerStats  your dan, your rating and the chart's MSD at this rate
+--   CompLiveMSD      what the play is worth right now: the overall SSR at
+--                    the current wife% (live MSD ticker)
 --
 -- Each is switched on/off in Options (Presets page, comp Playfield) and moved
 -- or resized in Customize Playfield like Rebirth's own elements: positions
@@ -16,6 +18,8 @@ E.LIST = {
      explanation = "Show the chart's dan (badge and skill tile) during gameplay. 4K only."},
     {name = "CompPlayerStats", display = "Player Stats", x = 0.86, y = 0.27, zoom = 1,
      explanation = "Show your dan and rating and the chart's MSD at this rate during gameplay."},
+    {name = "CompLiveMSD", display = "Live MSD", x = 0.86, y = 0.37, zoom = 1,
+     explanation = "Show what the play is worth right now: the MSD (overall SSR) your current wife% would give."},
 }
 
 -- defaults: off, and a spot on the right for every keymode. Added to
@@ -79,8 +83,8 @@ local BADGE = 44
 local GAP = 8
 local PAD = 8
 
--- badge + two lines of text on a backing that fits them, laid out once the
--- texture and text sizes are known
+-- badge + two lines of text, laid out once the texture and text sizes are
+-- known
 local function card(name, badgePath, faded, line1, line2)
     local frame = Def.ActorFrame(movable(name))
     frame.Name = name
@@ -94,14 +98,7 @@ local function card(name, badgePath, faded, line1, line2)
         badge:x(left + PAD + bw / 2)
         t1:x(left + PAD + bw + GAP)
         t2:x(left + PAD + bw + GAP)
-        self:GetChild("Backing"):zoomto(w, BADGE + PAD)
     end
-    frame[#frame + 1] = Def.Quad {
-        Name = "Backing",
-        InitCommand = function(self)
-            self:zoomto(BADGE * 4, BADGE + PAD):diffuse(color("#0b0b0c")):diffusealpha(0.55)
-        end,
-    }
     frame[#frame + 1] = Def.Sprite {
         Name = "Badge",
         Texture = badgePath or THEME:GetPathG("", "comp logo"),
@@ -154,8 +151,68 @@ local function playerStatsElement()
     return card("CompPlayerStats", e.dan and COMP.dans.badgePath(e.dan, e.family) or nil, false, line1, line2)
 end
 
+-- SSR at a wife% (0-1) on the curve from CompLiveMSDCurve: linear between
+-- samples, the top sample above the calc's cap, falling to 0 at 0%
+local function ssrAt(curve, w)
+    local g, v = curve.goals, curve.ssr
+    local n = #v
+    if n == 0 then return 0 end
+    if w >= g[n] then return v[n] end
+    if w <= 0 then return 0 end
+    if w <= g[1] then return v[1] * w / g[1] end
+    local lo, hi = 1, n
+    while hi - lo > 1 do -- binary search for the bracketing samples
+        local mid = math.floor((lo + hi) / 2)
+        if g[mid] <= w then lo = mid else hi = mid end
+    end
+    return v[lo] + (v[hi] - v[lo]) * (w - g[lo]) / (g[hi] - g[lo])
+end
+
+local function liveMSDElement()
+    local steps = GAMESTATE:GetCurrentSteps()
+    local rate = getCurRateValue and getCurRateValue() or 1
+    local curve -- set once the worker is done
+    local wife = 1 -- 100% until the first judgment
+    local started = steps ~= nil and CompLiveMSDStart ~= nil and CompLiveMSDStart(steps, rate)
+
+    local frame = Def.ActorFrame(movable("CompLiveMSD"))
+    frame.Name = "CompLiveMSD"
+    local init = frame.InitCommand
+    frame.InitCommand = function(self)
+        init(self)
+        if started then
+            -- poll for the curve, then stop polling
+            self:SetUpdateFunction(function(s)
+                curve = CompLiveMSDCurve()
+                if curve then
+                    s:SetUpdateFunction(nil)
+                    s:playcommand("Refresh")
+                end
+            end)
+        end
+    end
+    frame.JudgmentMessageCommand = function(self, msg)
+        if msg.WifePercent == nil then return end
+        wife = msg.WifePercent / 100
+        if curve then self:playcommand("Refresh") end
+    end
+
+    frame[#frame + 1] = LoadFont("Common Large") .. {
+        Name = "Value",
+        InitCommand = function(self)
+            self:zoom(0.42):settext(started and "..." or "--"):diffuse(COMP.getAccentColor())
+        end,
+        RefreshCommand = function(self)
+            local v = ssrAt(curve, wife)
+            self:settextf("%.2f", v):diffuse(colorByMSD and colorByMSD(v) or COMP.getAccentColor())
+        end,
+    }
+    return frame
+end
+
 -- called by Rebirth's _gameplayelements.lua
 function COMP.gameplayElements(t)
     if E.enabled("CompChartDan") then t[#t + 1] = chartDanElement() end
     if E.enabled("CompPlayerStats") then t[#t + 1] = playerStatsElement() end
+    if E.enabled("CompLiveMSD") then t[#t + 1] = liveMSDElement() end
 end

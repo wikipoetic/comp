@@ -1,15 +1,18 @@
--- comp stats page.
--- Left/Right: day/week/month   Up/Down: skillset   1/2/3: export CSV,
--- JSON, HTML   F6: profile   Esc: back
+-- comp stats: two pages (Tab switches).
+-- Overview: Left/Right day/week/month   Up/Down skillset
+-- Top plays & tips: Left/Right category (see 42 comp_insights.lua and
+-- _comp stats insights.lua)
+-- Both: 1/2/3 export CSV, JSON, HTML   F6 profile   Esc back
 
 local U, P, S = COMP.ui, COMP.profile, COMP.stats
 local px, z = U.px, U.z
 local W, H = SCREEN_WIDTH, SCREEN_HEIGHT
-local state = {period = 1, skill = 1}
+local state = {period = 1, skill = 1, page = COMP.statsPage or 1}
+COMP.insights.state = COMP.insights.state or {category = 1}
 
 S.sync()
 local summary = S.summary()
-local header, headerH = U.header("Stats", "Left/Right period   Up/Down skillset   1 CSV  2 JSON  3 HTML   F6 profile   Esc back")
+local header, headerH = U.header("Stats", "Tab page   Left/Right period or category   Up/Down skillset   1 CSV  2 JSON  3 HTML   F6 profile   Esc back")
 local pad = px(28)
 local gap = px(20)
 
@@ -23,6 +26,23 @@ local t = Def.ActorFrame {
             local b, key = event.button, event.DeviceInput.button
             if b == "Back" then
                 SCREENMAN:GetTopScreen():Cancel()
+            elseif key == "DeviceButton_tab" then
+                state.page = 3 - state.page
+                COMP.statsPage = state.page
+                MESSAGEMAN:Broadcast("CompStatsPage", {page = state.page})
+                return
+            elseif state.page == 2 and (b == "MenuLeft" or b == "Left" or b == "MenuRight" or b == "Right") then
+                local n = #COMP.insights.CATEGORIES
+                local st = COMP.insights.state
+                st.category = (b == "MenuLeft" or b == "Left") and ((st.category - 2) % n + 1) or (st.category % n + 1)
+                MESSAGEMAN:Broadcast("CompInsightsCategory")
+                return
+            elseif state.page == 2 then
+                if key == "DeviceButton_1" then notify("Saved " .. S.exportCSV())
+                elseif key == "DeviceButton_2" then notify("Saved " .. S.exportJSON())
+                elseif key == "DeviceButton_3" then notify("Saved " .. S.exportHTML())
+                elseif key == "DeviceButton_F6" then COMP.openProfile() end
+                return
             elseif b == "MenuLeft" or b == "Left" then
                 state.period = state.period == 1 and #S.PERIODS or state.period - 1
             elseif b == "MenuRight" or b == "Right" then
@@ -48,16 +68,48 @@ local t = Def.ActorFrame {
 t[#t + 1] = U.background()
 t[#t + 1] = header
 
+-- page tabs under the header
+local tabNames = {"Overview", "Top plays & tips"}
+for i, name in ipairs(tabNames) do
+    local tw = px(210)
+    t[#t + 1] = Def.ActorFrame {
+        InitCommand = function(self) self:xy(px(320) + (i - 1) * (tw + px(8)), 0) self:playcommand("Look") end,
+        CompStatsPageMessageCommand = function(self) self:playcommand("Look") end,
+        LookCommand = function(self)
+            local on = state.page == i
+            self:GetChild("Label"):diffuse(on and U.TEXT or U.DIM)
+            self:GetChild("Under"):diffusealpha(on and 1 or 0)
+        end,
+        U.text {name = "Label", x = tw / 2, y = headerH / 2, zoom = z(17), align = 0.5, color = U.DIM, text = name},
+        U.rect(tw * 0.15, headerH - px(8), tw * 0.7, px(3), "accent", "Under"),
+        UIElements.QuadButton(1) .. {
+            InitCommand = function(self) self:halign(0):valign(0):zoomto(tw, headerH):diffusealpha(0) end,
+            MouseDownCommand = function(self, p)
+                if p.event ~= "DeviceButton_left mouse button" or state.page == i then return end
+                state.page = i
+                COMP.statsPage = i
+                MESSAGEMAN:Broadcast("CompStatsPage", {page = i})
+            end,
+        },
+    }
+end
+
+local p1 = Def.ActorFrame {
+    Name = "Page1",
+    InitCommand = function(self) self:visible(state.page == 1) end,
+    CompStatsPageMessageCommand = function(self) self:visible(state.page == 1) end,
+}
+
 ---------------------------------------------------------------- row 1
 local y1 = headerH + pad
 local h1 = px(200)
 local cardW = W * 0.42
-t[#t + 1] = P.cardActor(cardW, h1, {badges = 5}) .. {OnCommand = function(self) self:xy(pad, y1) end}
+p1[#p1 + 1] = P.cardActor(cardW, h1, {badges = 5}) .. {OnCommand = function(self) self:xy(pad, y1) end}
 
 -- the dan panel: big badge, name, the four tiles
 local danX = pad + cardW + gap
 local danW = W * 0.33
-t[#t + 1] = U.panel(danX, y1, danW, h1, "Dan estimate · 4K")
+p1[#p1 + 1] = U.panel(danX, y1, danW, h1, "Dan estimate · 4K")
 local badgeH = h1 * 0.56
 local danPanel = Def.ActorFrame {
     Name = "DanPanel",
@@ -103,12 +155,12 @@ for i, tile in ipairs(COMP.dans.TILES) do
         U.bar(0, px(12), tw, px(5), "Bar"),
     }
 end
-t[#t + 1] = danPanel
+p1[#p1 + 1] = danPanel
 
 -- headline numbers
 local numX = danX + danW + gap
 local numW = W - numX - pad
-t[#t + 1] = U.panel(numX, y1, numW, h1, "Totals")
+p1[#p1 + 1] = U.panel(numX, y1, numW, h1, "Totals")
 local totals = {
     {"Plays", P.fmtCount(summary.plays or 0)},
     {"Time played", S.formatDuration(summary.seconds or 0)},
@@ -120,15 +172,15 @@ for i, item in ipairs(totals) do
     local row = math.floor((i - 1) / 2)
     local x = numX + px(18) + col * (numW / 2)
     local y = y1 + px(72) + row * px(66)
-    t[#t + 1] = U.text {x = x, y = y, zoom = z(26), large = true, color = U.TEXT, text = item[2], maxwidth = numW / 2 - px(24)}
-    t[#t + 1] = U.text {x = x, y = y + px(28), zoom = z(13), color = U.DIM, text = item[1]}
+    p1[#p1 + 1] = U.text {x = x, y = y, zoom = z(26), large = true, color = U.TEXT, text = item[2], maxwidth = numW / 2 - px(24)}
+    p1[#p1 + 1] = U.text {x = x, y = y + px(28), zoom = z(13), color = U.DIM, text = item[1]}
 end
 
 ---------------------------------------------------------------- row 2
 local y2 = y1 + h1 + gap
 local h2 = px(400)
 local graphW = W * 0.64
-t[#t + 1] = U.panel(pad, y2, graphW, h2)
+p1[#p1 + 1] = U.panel(pad, y2, graphW, h2)
 local gx, gy = pad + px(70), y2 + px(90)
 local gw, gh = graphW - px(100), h2 - px(140)
 local gridLines = 4
@@ -192,19 +244,19 @@ graph[#graph + 1] = Def.ActorMultiVertex {Name = "Area", InitCommand = function(
 graph[#graph + 1] = Def.ActorMultiVertex {Name = "Line", InitCommand = function(self) self:SetDrawState {Mode = "DrawMode_LineStrip"} self:SetLineWidth(2) end}
 graph[#graph + 1] = U.text {name = "XFirst", x = gx, y = gy + gh + px(20), zoom = z(12), color = U.FAINT}
 graph[#graph + 1] = U.text {name = "XLast", x = gx + gw, y = gy + gh + px(20), zoom = z(12), color = U.FAINT, align = 1}
-t[#t + 1] = graph
+p1[#p1 + 1] = graph
 
 -- skillsets: bars, the selected one marked
 local skX = pad + graphW + gap
 local skW = W - skX - pad
-t[#t + 1] = U.panel(skX, y2, skW, h2, "Skillsets")
+p1[#p1 + 1] = U.panel(skX, y2, skW, h2, "Skillsets")
 local latest = summary.rating or {}
 local topSkill = 0
 for _, s in ipairs(S.SKILLS) do topSkill = math.max(topSkill, latest[s] or 0) end
 local skStep = (h2 - px(80)) / #S.SKILLS
 for i, s in ipairs(S.SKILLS) do
     local y = y2 + px(66) + (i - 1) * skStep
-    t[#t + 1] = Def.ActorFrame {
+    p1[#p1 + 1] = Def.ActorFrame {
         InitCommand = function(self) self:xy(skX + px(18), y) end,
         U.text {x = 0, y = 0, zoom = z(16), color = U.TEXT, text = S.SKILL_NAMES[s]},
         U.text {x = skW - px(36), y = 0, zoom = z(16), color = U.TEXT, align = 1,
@@ -217,7 +269,7 @@ for i, s in ipairs(S.SKILLS) do
         },
     }
 end
-t[#t + 1] = Def.Quad {
+p1[#p1 + 1] = Def.Quad {
     InitCommand = function(self) self:halign(0):valign(0.5):zoomto(px(3), px(34)) U.paint(self, "fill") end,
     GraphMessageCommand = function(self) end,
     OnCommand = function(self) self:playcommand("Mark") end,
@@ -232,7 +284,7 @@ local y3 = y2 + h2 + gap
 local h3 = H - y3 - pad
 -- activity: plays per day over the last 26 weeks
 local heatW = W * 0.34
-t[#t + 1] = U.panel(pad, y3, heatW, h3, "Activity · 26 weeks")
+p1[#p1 + 1] = U.panel(pad, y3, heatW, h3, "Activity · 26 weeks")
 do
     local days = {}
     for _, r in ipairs(S.query([[SELECT CAST(julianday(date(unix, 'unixepoch', 'localtime')) AS INTEGER) AS d,
@@ -252,7 +304,7 @@ do
             local d = start + c * 7 + r
             if d <= today.d then
                 local n = days[d] or 0
-                t[#t + 1] = U.rect(pad + px(18) + c * step, y3 + px(50) + r * step, cell, cell,
+                p1[#p1 + 1] = U.rect(pad + px(18) + c * step, y3 + px(50) + r * step, cell, cell,
                     n == 0 and U.SURFACE2 or U.alpha(U.accent(), 0.25 + 0.75 * math.min(1, n / maxn)))
             end
         end
@@ -262,49 +314,54 @@ end
 -- recent sessions
 local sesX = pad + heatW + gap
 local sesW = W * 0.34
-t[#t + 1] = U.panel(sesX, y3, sesW, h3, "Sessions")
+p1[#p1 + 1] = U.panel(sesX, y3, sesW, h3, "Sessions")
 do
     local sessions = S.sessions(6)
     local rowH = (h3 - px(56)) / 6
     for i, s in ipairs(sessions) do
         local y = y3 + px(48) + (i - 1) * rowH + rowH / 2
-        t[#t + 1] = U.text {x = sesX + px(18), y = y, zoom = z(14), color = U.TEXT, text = S.formatDate(s.start)}
-        t[#t + 1] = U.text {x = sesX + sesW * 0.45, y = y, zoom = z(14), color = U.DIM,
+        p1[#p1 + 1] = U.text {x = sesX + px(18), y = y, zoom = z(14), color = U.TEXT, text = S.formatDate(s.start)}
+        p1[#p1 + 1] = U.text {x = sesX + sesW * 0.45, y = y, zoom = z(14), color = U.DIM,
             text = string.format("%d plays · %s", s.plays, S.formatDuration(s.seconds))}
         local gain = s.ratingGain or 0
-        t[#t + 1] = U.text {x = sesX + sesW - px(18), y = y, zoom = z(15), align = 1,
+        p1[#p1 + 1] = U.text {x = sesX + sesW - px(18), y = y, zoom = z(15), align = 1,
             color = gain > 0.004 and U.GOOD or U.DIM, text = string.format("%+.2f", gain)}
     end
     if #sessions == 0 then
-        t[#t + 1] = U.text {x = sesX + px(18), y = y3 + px(70), zoom = z(14), color = U.DIM, text = "No sessions yet"}
+        p1[#p1 + 1] = U.text {x = sesX + px(18), y = y3 + px(70), zoom = z(14), color = U.DIM, text = "No sessions yet"}
     end
 end
 
 -- timing by column (4K): mean offset above (late) or below (early) the line
 local colX = sesX + sesW + gap
 local colW = W - colX - pad
-t[#t + 1] = U.panel(colX, y3, colW, h3, "Timing · 4K columns")
+p1[#p1 + 1] = U.panel(colX, y3, colW, h3, "Timing · 4K columns")
 do
     local cols = S.columns(200)
     if #cols == 0 then
-        t[#t + 1] = U.text {x = colX + px(18), y = y3 + px(70), zoom = z(14), color = U.DIM,
+        p1[#p1 + 1] = U.text {x = colX + px(18), y = y3 + px(70), zoom = z(14), color = U.DIM,
             text = "Recorded from your next 4K plays", maxwidth = colW - px(36)}
     else
         local slot = (colW - px(36)) / 4
         local mid = y3 + px(52) + (h3 - px(100)) / 2
         local range = (h3 - px(100)) / 2
-        t[#t + 1] = U.rect(colX + px(18), mid, colW - px(36), 1, U.LINE)
+        p1[#p1 + 1] = U.rect(colX + px(18), mid, colW - px(36), 1, U.LINE)
         for _, c in ipairs(cols) do
             local m = c.mean or 0
             local hgt = math.min(range, math.abs(m) / 15 * range)
             local x = colX + px(18) + c.col * slot + slot * 0.25
-            t[#t + 1] = U.rect(x, m >= 0 and mid - hgt or mid, slot * 0.5, math.max(1, hgt), m >= 0 and U.accent() or U.DIM)
-            t[#t + 1] = U.text {x = x + slot * 0.25, y = y3 + h3 - px(30), zoom = z(13), color = U.TEXT, align = 0.5,
+            p1[#p1 + 1] = U.rect(x, m >= 0 and mid - hgt or mid, slot * 0.5, math.max(1, hgt), m >= 0 and U.accent() or U.DIM)
+            p1[#p1 + 1] = U.text {x = x + slot * 0.25, y = y3 + h3 - px(30), zoom = z(13), color = U.TEXT, align = 0.5,
                 text = string.format("%+.1f", m)}
         end
-        t[#t + 1] = U.text {x = colX + colW - px(18), y = y3 + px(26), zoom = z(12), color = U.FAINT, align = 1, text = "ms · up = late"}
+        p1[#p1 + 1] = U.text {x = colX + colW - px(18), y = y3 + px(26), zoom = z(12), color = U.FAINT, align = 1, text = "ms · up = late"}
     end
 end
 
+t[#t + 1] = p1
+t[#t + 1] = LoadActor("_comp stats insights.lua") .. {
+    InitCommand = function(self) self:visible(state.page == 2) end,
+    CompStatsPageMessageCommand = function(self) self:visible(state.page == 2) end,
+}
 t[#t + 1] = LoadActor("/Themes/Rebirth/BGAnimations/_mouse.lua")
 return t

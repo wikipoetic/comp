@@ -38,9 +38,17 @@ local function chartFor(song)
     return best
 end
 
+local DS = COMP.danSearch
+
+-- a chart's rate on the wheel: where a dan search found it, else the current
+local function rateOf(steps)
+    if steps == nil then return rate() end
+    return DS and DS.rateFor(steps:GetChartKey()) or rate()
+end
+
 local function danFor(steps)
     if steps == nil or COMP.dans == nil then return nil end
-    return COMP.dans.chartDan(steps:GetChartKey(), rate())
+    return COMP.dans.chartDan(steps:GetChartKey(), rateOf(steps))
 end
 
 ---------------------------------------------------------------- wheel items
@@ -60,7 +68,13 @@ local function songItem()
                 self:GetChild("DanName"):settext(COMP.dans.name(cd.dan, cd.family))
             else
                 badge:visible(false)
-                self:GetChild("DanName"):settext(self.steps and (self.steps:GetStepsType() == "StepsType_Dance_Single") and "…" or "")
+                -- a dan search's estimate until the exact dan is in
+                local m = DS and self.steps and DS.match(self.steps:GetChartKey())
+                if m then
+                    self:GetChild("DanName"):settext("~" .. COMP.dans.name(m.dan, DS.skill().family))
+                else
+                    self:GetChild("DanName"):settext(self.steps and (self.steps:GetStepsType() == "StepsType_Dance_Single") and "…" or "")
+                end
             end
         end,
         U.rect(-wheelW / 2, -itemH / 2 + px(3), wheelW, itemH - px(6), U.SURFACE, "BG"),
@@ -87,7 +101,10 @@ local function songUpdater(f, song, isCurrent)
     f:GetChild("Artist"):settext(song:GetDisplayArtist() .. (song:GetDisplaySubTitle() ~= "" and ("  ·  " .. song:GetDisplaySubTitle()) or ""))
     f:GetChild("BG"):diffuse(isCurrent and U.alpha(U.accent(), 0.14) or U.alpha(U.SURFACE, 0.92))
     f:GetChild("Stripe"):diffuse(isCurrent and U.accent() or (steps and colorByDifficulty(GetCustomDifficulty(steps:GetStepsType(), steps:GetDifficulty())) or U.SURFACE2))
-    f:GetChild("MSD"):settext(steps and string.format("%.2f", steps:GetMSD(rate(), 1)) or "")
+    local r = rateOf(steps)
+    local shown = steps and string.format("%.2f", steps:GetMSD(r, 1)) or ""
+    if steps and math.abs(r - rate()) > 0.001 then shown = shown .. "  ·  " .. COMP.rates.text(r) end
+    f:GetChild("MSD"):settext(shown)
     local grade = song:GetHighestGrade()
     f:GetChild("Grade"):settext(grade and getGradeStrings(grade) or "")
     local banner = f:GetChild("Banner")
@@ -154,6 +171,15 @@ t[#t + 1] = Def.ActorFrame {
         end
     end,
     DeletedCurrentSongMessageCommand = function(self) self:playcommand("ReloadWheel") end,
+    CompDanSearchChangedMessageCommand = function(self) self:playcommand("ReloadWheel") end,
+    -- a dan search set up elsewhere (the stats tips) runs once the wheel is up
+    OnCommand = function(self) self:sleep(0.05):queuecommand("PendingDanSearch") end,
+    PendingDanSearchCommand = function(self)
+        if DS and DS.pendingApply then
+            DS.pendingApply = false
+            DS.apply()
+        end
+    end,
     ReloadedCurrentPackMessageCommand = function(self) self:playcommand("ReloadWheel") end,
     ReloadedCurrentSongMessageCommand = function(self) self:playcommand("ReloadWheel") end,
     -- MSD and dans depend on the rate
@@ -247,6 +273,9 @@ local panel = Def.ActorFrame {
         if s and s:GetChartKey() == p.chartkey then self:playcommand("Set") end
     end,
     PlayerInfoFrameTabSetMessageCommand = function(self)
+        self:finishtweening():smooth(0.12):diffusealpha(0):x(W)
+    end,
+    CompDanSearchOpenMessageCommand = function(self)
         self:finishtweening():smooth(0.12):diffusealpha(0):x(W)
     end,
     GeneralTabSetMessageCommand = function(self)
@@ -389,6 +418,18 @@ panel.SetCommand = function(self)
     local song, steps = GAMESTATE:GetCurrentSong(), GAMESTATE:GetCurrentSteps()
     self:visible(song ~= nil)
     if song == nil then return end
+    -- a chart a dan search found at another rate: play it at that rate
+    if DS and steps and DS.state.anyRate then
+        local ck = steps:GetChartKey()
+        local m = DS.match(ck)
+        if m and DS.lastAutoKey ~= ck then
+            DS.lastAutoKey = ck
+            if math.abs(m.rate - rate()) > 0.001 then
+                setMusicRate(m.rate)
+                return -- CurrentRateChanged sets the panel again
+            end
+        end
+    end
     local r = rate()
     self:GetChild("Title"):settext(song:GetDisplayMainTitle())
     self:GetChild("Artist"):settext(song:GetDisplayArtist() .. "   ·   " .. song:GetGroupName())
@@ -552,6 +593,173 @@ panel.BeginCommand = function(self)
 end
 t[#t + 1] = panel
 
+---------------------------------------------------------------- dan search
+
+if DS then
+    local dp = Def.ActorFrame {
+        Name = "DanSearchPanel",
+        InitCommand = function(self) self:xy(W, TOP + pad):diffusealpha(0) end,
+        CompDanSearchOpenMessageCommand = function(self)
+            self:finishtweening():smooth(0.12):diffusealpha(1):x(panelX)
+            self:playcommand("Refresh")
+        end,
+        GeneralTabSetMessageCommand = function(self) self:finishtweening():smooth(0.12):diffusealpha(0):x(W) end,
+        PlayerInfoFrameTabSetMessageCommand = function(self) self:finishtweening():smooth(0.12):diffusealpha(0):x(W) end,
+        CompDanSearchChangedMessageCommand = function(self) self:playcommand("Refresh") end,
+        CurrentRateChangedMessageCommand = function(self) self:playcommand("Refresh") end,
+        -- the index fills while the panel is open
+        OnCommand = function(self) self:queuecommand("Tick") end,
+        TickCommand = function(self)
+            self:GetChild("Index"):settext(DS.progressText())
+            local p = DS.progress
+            self:GetChild("IndexBar"):playcommand("SetBar", {fraction = p and p.indexed / math.max(1, p.total) or 0})
+            self:sleep(0.5):queuecommand("Tick")
+        end,
+    }
+    dp[#dp + 1] = U.rect(0, 0, panelW, ph, U.alpha(U.SURFACE, 0.96))
+    dp[#dp + 1] = U.rect(0, 0, px(48), px(3), "accent")
+    dp[#dp + 1] = U.text {x = px(24), y = px(36), zoom = z(28), large = true, color = U.TEXT, text = "Dan search"}
+    dp[#dp + 1] = U.text {x = px(24), y = px(70), zoom = z(14), color = U.DIM, maxwidth = inner,
+        text = "Charts of a dan, at your rate or at any rate from 0.7x to 2.0x, for one skill or all."}
+
+    -- a row of chips: labels, which one is on, what a click does
+    local function chipRow(name, y, title, labels, isOn, onClick, w)
+        local f = Def.ActorFrame {
+            Name = name,
+            InitCommand = function(self) self:xy(px(24), y) end,
+            RefreshCommand = function(self)
+                for i = 1, #labels do
+                    local c = self:GetChild("C" .. i)
+                    local on = isOn(i)
+                    c:GetChild("BG"):diffuse(on and U.alpha(U.accent(), 0.28) or U.SURFACE2)
+                    c:GetChild("Top"):diffuse(on and U.accent() or U.SURFACE2)
+                    c:GetChild("Label"):diffuse(on and U.TEXT or U.DIM)
+                    if type(labels[i]) == "function" then c:GetChild("Label"):settext(labels[i]()) end
+                end
+            end,
+            U.text {x = 0, y = 0, zoom = z(12), color = U.DIM, text = U.spaced(title)},
+        }
+        local gap = px(6)
+        local chipH = px(40)
+        for i, label in ipairs(labels) do
+            f[#f + 1] = Def.ActorFrame {
+                Name = "C" .. i,
+                InitCommand = function(self) self:xy((i - 1) * (w + gap), px(18)) end,
+                U.rect(0, 0, w, chipH, U.SURFACE2, "BG"),
+                U.rect(0, 0, w, px(3), U.SURFACE2, "Top"),
+                U.text {name = "Label", x = w / 2, y = chipH / 2 + px(1), zoom = z(15), color = U.DIM, align = 0.5,
+                    maxwidth = w - px(8), text = type(label) == "string" and label or ""},
+                UIElements.QuadButton(1) .. {
+                    InitCommand = function(self) self:halign(0):valign(0):zoomto(w, chipH):diffusealpha(0) end,
+                    MouseDownCommand = function(self, p)
+                        if p.event ~= "DeviceButton_left mouse button" then return end
+                        onClick(i)
+                        self:GetParent():GetParent():GetParent():playcommand("Refresh")
+                    end,
+                },
+            }
+        end
+        return f
+    end
+
+    local LEVEL_LABELS = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "10",
+        "Alpha", "Beta", "Gamma", "Delta", "Eps", "Zeta", "Eta", "Theta", "Iota", "Kappa"}
+    local levelW = (inner - px(6) * 9) / 10
+    -- levels in two rows of ten (LN goes to 17)
+    for row = 0, 1 do
+        local labels = {}
+        for i = 1, 10 do
+            local level = row * 10 + i
+            labels[i] = function()
+                if DS.skill().family == "ln" then return level <= 17 and ("LN " .. level) or "" end
+                return LEVEL_LABELS[level]
+            end
+        end
+        dp[#dp + 1] = chipRow("Levels" .. row, px(112) + row * px(64), row == 0 and "Dan" or "", labels,
+            function(i) return DS.state.level == row * 10 + i end,
+            function(i) if row * 10 + i <= DS.maxLevel() then DS.state.level = row * 10 + i end end, levelW)
+    end
+    local vLabels = {}
+    for i, v in ipairs(DS.VARIANTS) do vLabels[i] = v.name == "=" and "Exact" or (v.name == "Any" and "Any variant" or v.name) end
+    local sixW = (inner - px(6) * 5) / 6
+    dp[#dp + 1] = chipRow("Variants", px(240), "Variant", vLabels,
+        function(i) return DS.state.variant == i end, function(i) DS.state.variant = i end, sixW)
+    local sLabels = {}
+    for i, sk in ipairs(DS.SKILLS) do sLabels[i] = sk.name end
+    dp[#dp + 1] = chipRow("Skills", px(324), "Skillset", sLabels,
+        function(i) return DS.state.skill == i end,
+        function(i)
+            DS.state.skill = i
+            DS.state.level = math.min(DS.state.level, DS.maxLevel())
+        end, sixW)
+    dp[#dp + 1] = chipRow("Rates", px(408), "Rate", {
+            function() return string.format("Any rate (%s-%s)", COMP.rates.text(DS.ANY_RATE.min), COMP.rates.text(DS.ANY_RATE.max)) end,
+            function() return "Current rate (" .. COMP.rates.text(rate()) .. ")" end,
+        },
+        function(i) return (i == 1) == DS.state.anyRate end,
+        function(i) DS.state.anyRate = i == 1 end, (inner - px(6)) / 2)
+
+    -- what will be searched, and the buttons
+    local sumY = px(500)
+    dp[#dp + 1] = U.rect(px(24), sumY - px(8), inner, 1, U.LINE)
+    dp[#dp + 1] = Def.Sprite {Name = "Badge", InitCommand = function(self) self:halign(0):valign(0.5):xy(px(24), sumY + px(56)) end}
+    dp[#dp + 1] = U.text {name = "Choice", x = px(120), y = sumY + px(40), zoom = z(26), large = true, color = "accent", maxwidth = inner * 0.5}
+    dp[#dp + 1] = U.text {name = "Range", x = px(120), y = sumY + px(74), zoom = z(14), color = U.DIM, maxwidth = inner * 0.5}
+    local function button(name, x, w, label, fn)
+        return Def.ActorFrame {
+            Name = name,
+            InitCommand = function(self) self:xy(x, sumY + px(32)) end,
+            U.rect(0, 0, w, px(48), U.SURFACE2, "BG"),
+            U.text {name = "Label", x = w / 2, y = px(25), zoom = z(17), color = U.TEXT, align = 0.5, text = label},
+            UIElements.QuadButton(1) .. {
+                InitCommand = function(self) self:halign(0):valign(0):zoomto(w, px(48)):diffusealpha(0) end,
+                MouseOverCommand = function(self) self:GetParent():GetChild("BG"):diffuse(U.alpha(U.accent(), 0.3)) end,
+                MouseOutCommand = function(self) self:GetParent():GetChild("BG"):diffuse(U.SURFACE2) end,
+                MouseDownCommand = function(self, p)
+                    if p.event == "DeviceButton_left mouse button" then fn() end
+                end,
+            },
+        }
+    end
+    dp[#dp + 1] = button("Search", inner - px(330), px(180), "Search", function()
+        local n = DS.apply()
+        if n > 0 then
+            MESSAGEMAN:Broadcast("GeneralTabSet")
+            ms.ok(string.format("%d charts in %d songs", n, DS.songs))
+        else
+            ms.ok("No charts found" .. ((DS.progress and DS.progress.indexed < DS.progress.total) and " yet (the index is still filling)" or ""))
+        end
+    end)
+    dp[#dp + 1] = button("Clear", inner - px(140), px(164), "Clear", function() DS.clear() end)
+
+    dp[#dp + 1] = U.text {name = "Status", x = px(24), y = sumY + px(130), zoom = z(16), color = U.TEXT, maxwidth = inner}
+    dp[#dp + 1] = U.text {name = "Index", x = px(24), y = sumY + px(172), zoom = z(14), color = U.DIM, maxwidth = inner}
+    dp[#dp + 1] = U.bar(px(24), sumY + px(190), inner, px(4), "IndexBar", true)
+    dp[#dp + 1] = U.text {x = px(24), y = ph - px(60), zoom = z(13), color = U.FAINT, maxwidth = inner,
+        text = "A chart found at another rate switches to it when you pick it; the song panel then shows its exact dan."}
+    dp[#dp + 1] = U.text {x = px(24), y = ph - px(34), zoom = z(13), color = U.FAINT, maxwidth = inner,
+        text = "Dans between 0.7x, 1.0x, 1.3x, 1.6x and 2.0x are estimated from the chart's MSD (marked ~ on the wheel)."}
+
+    dp.RefreshCommand = function(self)
+        local family = DS.skill().family
+        local lo, hi = DS.range()
+        local mid = (lo + hi) / 2
+        local badge = self:GetChild("Badge")
+        badge:Load(COMP.dans.badgePath(mid, family))
+        badge:zoom(px(80) / badge:GetHeight())
+        local sk = DS.skill()
+        self:GetChild("Choice"):settext(DS.danText() .. (sk.tiles and ("  ·  " .. sk.name) or ""))
+        self:GetChild("Range"):settextf("dan %.1f to %.1f  ·  %s", lo, hi,
+            DS.state.anyRate and "any rate" or ("at " .. COMP.rates.text(rate())))
+        if DS.active() then
+            self:GetChild("Status"):settextf("Showing %d charts in %d songs: %s", DS.count, DS.songs, DS.label())
+        else
+            self:GetChild("Status"):settext("No dan search on: the wheel shows every song")
+        end
+    end
+    t[#t + 1] = dp
+end
+
 ---------------------------------------------------------------- top bar
 
 local bar = Def.ActorFrame {Name = "CompTopBar"}
@@ -566,6 +774,7 @@ bar[#bar + 1] = U.text {x = pad + px(70), y = TOP / 2, zoom = z(30), large = tru
 local navItems = {
     {"Play", function() MESSAGEMAN:Broadcast("GeneralTabSet") end},
     {"Search", function() MESSAGEMAN:Broadcast("PlayerInfoFrameTabSet", {tab = "Search"}) end},
+    {"Dans", function() MESSAGEMAN:Broadcast("CompDanSearchOpen") end},
     {"Stats", function() COMP.openStats() end},
     {"Profile", function() COMP.openProfile() end},
     {"Lookup", function()
@@ -584,14 +793,20 @@ for i, item in ipairs(navItems) do
         Name = "Nav" .. i,
         InitCommand = function(self) self:xy(navX + (i - 1) * navW, 0) self:playcommand("Look") end,
         GeneralTabSetMessageCommand = function(self) activeNav = 1 self:playcommand("Look") end,
+        CompDanSearchOpenMessageCommand = function(self) activeNav = 3 self:playcommand("Look") end,
+        CompDanSearchChangedMessageCommand = function(self) self:playcommand("Look") end,
         PlayerInfoFrameTabSetMessageCommand = function(self, p)
-            local map = {Search = 2, Downloads = 6, Settings = 7}
+            local map = {Search = 2, Downloads = 7, Settings = 8}
             activeNav = p and map[p.tab] or 0
             self:playcommand("Look")
         end,
         LookCommand = function(self)
             local on = activeNav == i
-            self:GetChild("Label"):diffuse(on and U.TEXT or U.DIM)
+            -- "Dans" shows when a dan search filters the wheel
+            if item[1] == "Dans" then
+                self:GetChild("Label"):settext(DS and DS.active() and "Dans •" or "Dans")
+            end
+            self:GetChild("Label"):diffuse(on and U.TEXT or ((item[1] == "Dans" and DS and DS.active()) and U.accent() or U.DIM))
             self:GetChild("Under"):diffusealpha(on and 1 or 0)
         end,
         U.text {name = "Label", x = navW / 2, y = TOP / 2, zoom = z(17), color = U.DIM, align = 0.5, text = item[1]},
