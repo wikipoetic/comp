@@ -14,6 +14,9 @@ dan-calc = { path = "../mania-tracker/algorithms/dan-calc/crates/dan-calc", defa
 # for MSD with Etterna's own MinaCalc version (chart-pipeline comes via dan-calc)
 dan-core = { path = "../mania-tracker/algorithms/prism/crates/dan-core" }
 leoblack-parser = { path = "../mania-tracker/algorithms/dan-calc/crates/leoblack-parser" }
+# EtternaOnline avatars are WebP, which the engine can't read (picture.rs)
+image-webp = "0.2"
+png = "0.17"
 
 # keeps this crate out of dan-calc's own workspace
 [workspace]

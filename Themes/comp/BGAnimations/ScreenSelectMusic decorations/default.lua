@@ -164,6 +164,10 @@ t[#t + 1] = Def.ActorFrame {
             else self:playcommand("ReloadFilteredSongs") end
         end
     end,
+    -- new songs load in the background; the wheel keeps working meanwhile
+    DFRStartedMessageCommand = function(self)
+        ms.ok("Loading new songs in the background…")
+    end,
     DFRFinishedMessageCommand = function(self, params)
         if params and params.newsongs and params.newsongs > 0 then
             self:playcommand("ReloadWheel")

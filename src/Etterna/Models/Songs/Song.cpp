@@ -315,6 +315,8 @@ Song::GetSongFilePath() const
 /* Hack: This should be a parameter to TidyUpData, but I don't want to pull
  * in <set> into Song.h, which is heavily used. */
 static std::set<std::string> BlacklistedImages;
+// comp: set on the background song loading thread (SongManager)
+static thread_local bool g_bLoadingInBackground = false;
 
 /* If PREFSMAN->m_bFastLoad is true, always load from cache if possible.
  * Don't read the contents of sDir if we can avoid it. That means we can't
@@ -411,10 +413,27 @@ Song::FinalizeLoading()
 	}
 
 	// Load the cached Images, if it's not loaded already.
-	if (PREFSMAN->m_ImageCache == IMGCACHE_LOW_RES_PRELOAD) {
+	// (comp: a background load leaves this to the main thread, see
+	// PreloadCachedImages; the image cache isn't thread safe)
+	if (PREFSMAN->m_ImageCache == IMGCACHE_LOW_RES_PRELOAD &&
+		!g_bLoadingInBackground) {
 		for (const auto& Image : ImageDir) {
 			IMAGECACHE->LoadImage(Image, GetCacheFile(Image));
 		}
+	}
+}
+
+void
+Song::SetLoadingInBackground(bool b)
+{
+	g_bLoadingInBackground = b;
+}
+
+void
+Song::PreloadCachedImages()
+{
+	for (const auto& Image : ImageDir) {
+		IMAGECACHE->LoadImage(Image, GetCacheFile(Image));
 	}
 }
 /* This function feels EXTREMELY hacky - copying things on top of pointers
@@ -595,8 +614,10 @@ Song::TidyUpData(bool from_cache, bool /* duringCache */, Calc* calc)
 		m_bHasBanner = IsAFile(GetBannerPath());
 		m_sBackgroundPath = GetSongAssetPath(m_sBackgroundFile, m_sSongDir);
 		m_bHasBackground = IsAFile(GetBackgroundPath());
-		for (const auto& Image : ImageDir) {
-			IMAGECACHE->LoadImage(Image, GetCacheFile(Image));
+		if (!g_bLoadingInBackground) {
+			for (const auto& Image : ImageDir) {
+				IMAGECACHE->LoadImage(Image, GetCacheFile(Image));
+			}
 		}
 
 		// There are several things that need to find a file from the dir

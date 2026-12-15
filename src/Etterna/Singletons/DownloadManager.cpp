@@ -16,6 +16,7 @@
 #include "ScoreManager.h"
 #include "Etterna/Screen/Others/ScreenInstallOverlay.h"
 #include "Etterna/Screen/Others/ScreenSelectMusic.h"
+#include "Etterna/Models/Misc/CompNative.h"
 #include "Etterna/Globals/SpecialFiles.h"
 #include "Etterna/Models/Songs/Song.h"
 #include "Etterna/Models/Misc/PlayerStageStats.h"
@@ -816,22 +817,28 @@ DownloadManager::UpdatePacks(float fDeltaSeconds)
 		}*/
 		x.second->Update(fDeltaSeconds);
 	}
-	if (!pendingInstallDownloads.empty() && !gameplay) {
-		// Install all pending packs
-		for (auto i = pendingInstallDownloads.begin();
-			 i != pendingInstallDownloads.end();
-			 i++) {
-			i->second->Install();
-			finishedDownloads[i->second->m_Url] = i->second;
+	// comp: unzip the finished downloads and load their songs in the
+	// background (no freeze); the pack messages go out once it's done
+	if (!pendingInstallDownloads.empty() && !gameplay &&
+		!SONGMAN->IsBackgroundReloading()) {
+		std::vector<std::string> zips;
+		std::vector<std::shared_ptr<Download>> installing;
+		for (auto& pending : pendingInstallDownloads) {
+			zips.push_back(pending.second->m_TempFileName);
+			installing.push_back(pending.second);
+			finishedDownloads[pending.second->m_Url] = pending.second;
 		}
 		pendingInstallDownloads.clear();
-		// Reload
-		auto screen = SCREENMAN->GetScreen(0);
-		if (screen && screen->GetName() == "ScreenSelectMusic")
-			static_cast<ScreenSelectMusic*>(screen)->DifferentialReload();
-		else
-			SONGMAN->DifferentialReload();
+		SONGMAN->StartBackgroundReload(
+		  zips, [installing](const SongManager::InstallResults& results) {
+			  for (size_t i = 0; i < installing.size(); i++) {
+				  const auto ok = i < results.size() && results[i].first;
+				  installing[i]->Installed(
+					ok, i < results.size() ? results[i].second : "");
+			  }
+		  });
 	}
+	SONGMAN->UpdateBackgroundReload(fDeltaSeconds, !gameplay);
 	if (downloads.size() < maxPacksToDownloadAtOnce && !DownloadQueue.empty() &&
 		timeSinceLastDownload > DownloadCooldownTime) {
 		std::pair<DownloadablePack*, bool> pack = DownloadQueue.front();
@@ -1448,6 +1455,7 @@ DownloadManager::Logout()
 	sessionUser = authToken = "";
 	topScores.clear();
 	sessionRatings.clear();
+	onlineAvatarUrl = onlineAvatarPath = "";
 
 	// This is called on a shutdown, after MessageManager is gone
 	if (MESSAGEMAN != nullptr)
@@ -5625,6 +5633,13 @@ DownloadManager::RefreshUserData()
 
 				countryCode = getJsonString(data, "country");
 
+				// comp: the profile picture, for comp's profile card
+				const auto avatar = getJsonString(data, "avatar");
+				if (!avatar.empty())
+					FetchOnlineAvatar(avatar);
+				else
+					FindOnlineAvatar();
+
 				sessionRanks[Skill_Overall] = getJsonInt(data, "rank");
 
 				if (data.HasMember("skillset_ranks") &&
@@ -5941,6 +5956,162 @@ ApiSearchCriteriaToJSONBody(const ApiSearchCriteria& criteria)
 	Writer<StringBuffer> w(buffer);
 	d.Accept(w);
 	return buffer.GetString();
+}
+
+// comp: the avatar from EtternaOnline's user index, when the user data
+// doesn't carry it
+void
+DownloadManager::FindOnlineAvatar()
+{
+	if (!LoggedIn())
+		return;
+	const auto user = sessionUser;
+
+	Document body;
+	auto& alloc = body.GetAllocator();
+	body.SetObject();
+	Value searches(kArrayType);
+	Value userSearch(kObjectType);
+	userSearch.AddMember("collection", "users", alloc);
+	userSearch.AddMember("q", stringToVal(user, alloc), alloc);
+	userSearch.AddMember("query_by", "username", alloc);
+	searches.PushBack(userSearch, alloc);
+	body.AddMember("searches", searches, alloc);
+
+	ApiSearchCriteria criteria;
+	criteria.page = 0;
+	criteria.per_page = 10;
+	criteria.rawBody = jsonObjectToString(body);
+
+	MultiSearchRequest(criteria, [this, user](Document& d) {
+		if (user != sessionUser || !d.IsObject() || !d.HasMember("results") ||
+			!d["results"].IsArray())
+			return;
+		for (auto& result : d["results"].GetArray()) {
+			if (!result.IsObject() || !result.HasMember("hits") ||
+				!result["hits"].IsArray())
+				continue;
+			for (auto& hit : result["hits"].GetArray()) {
+				if (!hit.IsObject() || !hit.HasMember("document") ||
+					!hit["document"].IsObject())
+					continue;
+				auto& doc = hit["document"];
+				if (make_lower(getJsonString(doc, "username")) !=
+					make_lower(user))
+					continue;
+				FetchOnlineAvatar(getJsonString(doc, "avatar"));
+				return;
+			}
+		}
+	});
+}
+
+// comp: download the avatar picture once per login (and when it changes)
+void
+DownloadManager::FetchOnlineAvatar(const std::string& url)
+{
+	if (!LoggedIn())
+		return;
+	// no picture set on the site: comp keeps the local avatar
+	if (url.empty() || url.find("avatar-fallback") != std::string::npos) {
+		onlineAvatarUrl = url;
+		onlineAvatarPath = "";
+		return;
+	}
+	if (url == onlineAvatarUrl && !onlineAvatarPath.empty() &&
+		FILEMAN->DoesFileExist(onlineAvatarPath))
+		return;
+	if (url.rfind("https://", 0) != 0)
+		return;
+
+	// the file is named after the account, letters and digits only
+	std::string safe;
+	for (auto c : sessionUser) {
+		if (isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-')
+			safe += c;
+	}
+	if (safe.empty())
+		safe = "online";
+	const auto base = "/Save/Avatars/" + safe;
+	const auto user = sessionUser;
+
+	auto done = [this, url, base, user](HTTPRequest& req) {
+		if (user != sessionUser)
+			return; // logged out or switched account meanwhile
+		const auto& data = req.result;
+		if (req.response_code != 200 || data.size() < 12) {
+			Locator::getLogger()->warn(
+			  "Online avatar download failed ({}): {}", req.response_code, url);
+			return;
+		}
+		// what the picture really is (EtternaOnline serves WebP)
+		auto starts = [&data](const char* magic, size_t at = 0) {
+			return data.compare(at, strlen(magic), magic) == 0;
+		};
+		std::string ext;
+		if (starts("\x89PNG"))
+			ext = "png";
+		else if (starts("\xFF\xD8"))
+			ext = "jpg";
+		else if (starts("GIF8"))
+			ext = "gif";
+		else if (starts("BM"))
+			ext = "bmp";
+		else if (starts("RIFF") && starts("WEBP", 8))
+			ext = "webp";
+		else {
+			Locator::getLogger()->warn("Online avatar isn't a picture: {}", url);
+			return;
+		}
+		const auto saved = base + "." + ext;
+		RageFile f;
+		if (!f.Open(saved, RageFile::WRITE)) {
+			Locator::getLogger()->warn("Can't write online avatar {}", saved);
+			return;
+		}
+		f.Write(data);
+		f.Close();
+		auto path = saved;
+		if (ext == "webp") {
+			// the engine can't read WebP: comp_native.dll makes a PNG
+			using ToPngFn = int (*)(const char*, const char*);
+			auto toPng = reinterpret_cast<ToPngFn>(
+			  CompNative::DanProc("comp_image_to_png"));
+			path = base + ".png";
+			// ResolvePath only knows files the dir cache has seen: resolve
+			// the (existing) folder and add the names
+			FILEMAN->FlushDirCache("/Save/Avatars/");
+			const auto osDir = FILEMAN->ResolvePath("/Save/Avatars");
+			const auto osSrc = osDir + "/" + Basename(saved);
+			const auto osDst = osDir + "/" + Basename(path);
+			if (toPng == nullptr ||
+				toPng(osSrc.c_str(), osDst.c_str()) != 1) {
+				Locator::getLogger()->warn(
+				  "Can't convert the online avatar to PNG ({} -> {}{}); "
+				  "keeping the local avatar",
+				  osSrc,
+				  osDst,
+				  toPng == nullptr ? ", comp_native.dll missing or too old"
+								   : "");
+				return;
+			}
+			FILEMAN->FlushDirCache("/Save/Avatars/");
+		}
+		onlineAvatarUrl = url;
+		onlineAvatarPath = path;
+		Locator::getLogger()->info("Online avatar saved to {}", path);
+		MESSAGEMAN->Broadcast("AvatarChanged");
+		MESSAGEMAN->Broadcast("OnlineAvatarDownloaded");
+	};
+	SendRequestToURL(url,
+					 "avatar",
+					 {},
+					 done,
+					 true,
+					 RequestMethod::GET,
+					 DONT_COMPRESS,
+					 true,
+					 false);
 }
 
 void
@@ -6787,9 +6958,18 @@ Download::Update(float fDeltaSeconds)
 void
 Download::Install()
 {
+	Installed(SongManager::InstallSmzip(m_TempFileName), "");
+}
+
+// comp: after a background install (SongManager::StartBackgroundReload)
+void
+Download::Installed(bool ok, const std::string& message)
+{
 	Core::Platform::requestUserAttention();
+	if (!message.empty())
+		SCREENMAN->SystemMessage(message);
 	Message* msg;
-	if (!SongManager::InstallSmzip(m_TempFileName))
+	if (!ok)
 		msg = new Message("DownloadFailed");
 	else
 		msg = new Message("PackDownloaded");
@@ -6986,6 +7166,13 @@ class LunaDownloadManager : public Luna<DownloadManager>
 		// comp: no version check; same as the running version, so no
 		// "update available" notice
 		lua_pushstring(L, Core::AppInfo::APP_VERSION);
+		return 1;
+	}
+	// comp: the logged in player's EtternaOnline avatar ("" if none yet)
+	static int GetOnlineAvatarPath(T* p, lua_State* L)
+	{
+		const auto ok = p->LoggedIn() && !p->onlineAvatarPath.empty();
+		lua_pushstring(L, ok ? p->onlineAvatarPath.c_str() : "");
 		return 1;
 	}
 	// comp: the Etterna Online switch (login, score upload, leaderboards)
@@ -7423,6 +7610,7 @@ class LunaDownloadManager : public Luna<DownloadManager>
 		ADD_METHOD(GetPackPagination);
 		ADD_METHOD(GetPackPaginationBySong);
 		ADD_METHOD(IsOnlineEnabled);
+		ADD_METHOD(GetOnlineAvatarPath);
 		ADD_METHOD(SetOnlineEnabled);
 		ADD_METHOD(GetAllPacks);
 		ADD_METHOD(GetPackTags);

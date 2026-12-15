@@ -39,6 +39,11 @@ comp is an offline fork of [Etterna](https://github.com/etternagame/etterna)
 - **Etterna Online, if you want it**: turn it on and log in with your
   EtternaOnline account; every score you set uploads with its replay, like
   in Etterna, and your online rank and the chart leaderboards come back.
+  While you're logged in, comp shows your online profile (name, online
+  rating, rank and EtternaOnline avatar) instead of the local one.
+- **No freeze on new songs**: downloaded packs unzip and load in the
+  background; the game keeps running and the songs join the wheel when
+  they're ready (after gameplay, if you started a song meanwhile).
 - **Find a pack by song**: the pack downloader searches by pack name or by
   the name of a song in the pack (Tab switches).
 - **Chart preview**: watch the chart scroll with the music in song select

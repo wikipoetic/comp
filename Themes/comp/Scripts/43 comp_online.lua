@@ -31,6 +31,31 @@ function O.username()
     return DLMAN:GetUsername()
 end
 
+-- Who the player is, for the profile card, Discord and the playfield
+-- elements: the EtternaOnline profile (name, online rating, rank, avatar)
+-- while Etterna Online is on and logged in, else the local profile.
+-- Online values that haven't arrived yet fall back to the local ones.
+function O.identity()
+    local profile = PROFILEMAN:GetProfile(PLAYER_1)
+    local id = {
+        online = false,
+        name = profile and profile:GetDisplayName() or "",
+        rating = profile and profile:GetPlayerRating() or 0,
+        rank = 0,
+        avatar = getAvatarPath and getAvatarPath() or nil,
+    }
+    if not O.loggedIn() then return id end
+    id.online = true
+    local name = DLMAN:GetUsername()
+    if name ~= nil and name ~= "" then id.name = name end
+    local rating = DLMAN:GetSkillsetRating("Overall")
+    if rating ~= nil and rating > 0 then id.rating = rating end
+    id.rank = DLMAN:GetSkillsetRank("Overall") or 0
+    local avatar = DLMAN.GetOnlineAvatarPath and DLMAN:GetOnlineAvatarPath() or ""
+    if avatar ~= "" and FILEMAN:DoesFileExist(avatar) then id.avatar = avatar end
+    return id
+end
+
 -- the token Rebirth saved for this profile, if any
 local function savedLogin()
     if playerConfig == nil then return nil, nil end

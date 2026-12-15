@@ -9,6 +9,12 @@
 #include "Etterna/Models/Misc/ThemeMetric.h"
 
 #include <unordered_map>
+#include <atomic>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <thread>
+#include <unordered_set>
 
 class LoadingWindow;
 class Song;
@@ -45,8 +51,23 @@ class SongManager
 	static void LoadEnabledSongsFromPref();
 
 	void InitAll(LoadingWindow* ld); // songs, groups - everything.
+	// comp: new songs load in the background. This starts (or queues) a
+	// background load and returns 0; DFRFinished says how many came.
 	auto DifferentialReload() -> int;
-	auto DifferentialReloadDir(std::string dir) -> int;
+
+	// comp: background loading of new songs (downloaded packs, Ctrl+Q).
+	// A worker thread unzips the packs and parses the new songs; the main
+	// thread only adds the finished songs to the lists.
+	// onInstalled gets one (ok, message) per zip, in order, on the main
+	// thread.
+	using InstallResults = std::vector<std::pair<bool, std::string>>;
+	void StartBackgroundReload(
+	  std::vector<std::string> zips = {},
+	  std::function<void(const InstallResults&)> onInstalled = nullptr);
+	// every frame; canApply false holds the new songs back (gameplay)
+	void UpdateBackgroundReload(float fDeltaSeconds, bool canApply);
+	auto IsBackgroundReloading() const -> bool { return m_bgReload != nullptr; }
+	struct BackgroundReload;
 
 	auto IsGroupNeverCached(const std::string& group) const -> bool;
 	void SetFavoritedStatus(std::set<std::string>& favs);
@@ -172,8 +193,13 @@ class SongManager
 	/////
 	// External static util
 	static bool InstallSmzip(const std::string& zipFile);
+	// comp: unzip only, no messages (safe on a worker thread)
+	static bool ExtractSmzip(const std::string& zipFile, std::string& message);
 
   protected:
+	std::unique_ptr<BackgroundReload> m_bgReload;
+	bool m_bgReloadAgain = false;
+	float m_bgReloadTextTimer = 0.F;
 	void LoadStepManiaSongDir(std::string sDir, LoadingWindow* ld);
 	static auto IsSongDir(const std::string& sDir) -> bool;
 	auto AddGroup(const std::string& sDir, const std::string& sGroupDirName)

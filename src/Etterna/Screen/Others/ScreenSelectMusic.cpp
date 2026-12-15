@@ -428,9 +428,13 @@ ScreenSelectMusic::OpenOptions()
 void
 ScreenSelectMusic::DifferentialReload()
 {
-	// reload songs
+	// comp: starts a background load; OnSongsReloaded runs when it's done
 	SONGMAN->DifferentialReload();
+}
 
+void
+ScreenSelectMusic::OnSongsReloaded()
+{
 	if (IsTransitioning() || m_SelectionState == SelectionState_Finalized) {
 		return;
 	}

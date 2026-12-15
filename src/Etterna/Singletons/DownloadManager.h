@@ -48,6 +48,7 @@ class Download
 	  std::string filename = "");
 	~Download();
 	void Install();
+	void Installed(bool ok, const std::string& message);
 	void Update(float fDeltaSeconds);
 	void Failed();
 	std::string StartMessage()
@@ -735,6 +736,13 @@ class DownloadManager
 	// Last version according to server (Or current if non was obtained)
 	std::string lastVersion{ "" };
 	std::string countryCode{ "" };
+
+	// comp: the logged in player's EtternaOnline avatar, downloaded to
+	// Save/Avatars/<user>.<ext> after login (empty: none or not there yet)
+	std::string onlineAvatarUrl{ "" };
+	std::string onlineAvatarPath{ "" };
+	void FetchOnlineAvatar(const std::string& url);
+	void FindOnlineAvatar();
 
   private:
 	// Events

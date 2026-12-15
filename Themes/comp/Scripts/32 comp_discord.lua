@@ -263,6 +263,14 @@ end
 
 -- called by the engine
 function CompDiscordPresence(info)
+    -- the online name and rating while Etterna Online is on and logged in
+    if COMP.online and COMP.online.loggedIn() then
+        local ok, id = pcall(COMP.online.identity)
+        if ok and id then
+            info.name = id.name
+            info.rating = id.rating
+        end
+    end
     return DC.build(info)
 end
 
@@ -271,8 +279,11 @@ function DC.previewInfo(context)
     local info = {context = context, name = "", rating = 0}
     local profile = PROFILEMAN:GetProfile(PLAYER_1)
     if profile then
-        info.name = profile:GetDisplayName()
-        info.rating = profile:GetPlayerRating()
+        -- the online profile while Etterna Online is on and logged in
+        local id = COMP.online and COMP.online.identity() or
+            {name = profile:GetDisplayName(), rating = profile:GetPlayerRating()}
+        info.name = id.name
+        info.rating = id.rating
     end
     local song, steps = GAMESTATE:GetCurrentSong(), GAMESTATE:GetCurrentSteps()
     local rate = getCurRateValue and getCurRateValue() or 1

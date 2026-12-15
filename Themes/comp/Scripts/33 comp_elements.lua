@@ -146,7 +146,9 @@ local function playerStatsElement()
     local profile = PROFILEMAN:GetProfile(PLAYER_1)
     local e = (COMP.dans and COMP.dans.available()) and COMP.dans.estimate() or {}
     local dan = e.dan and (COMP.dans.name(e.dan, e.family) .. " dan") or "No dan yet"
-    local line1 = string.format("%s · %.2f", dan, profile and profile:GetPlayerRating() or 0)
+    local rating = profile and profile:GetPlayerRating() or 0
+    if COMP.online and COMP.online.loggedIn() then rating = COMP.online.identity().rating end
+    local line1 = string.format("%s · %.2f", dan, rating)
     local line2 = steps and string.format("Chart %.2f MSD at %s", steps:GetMSD(rate, 1), rateText(rate)) or ""
     return card("CompPlayerStats", e.dan and COMP.dans.badgePath(e.dan, e.family) or nil, false, line1, line2)
 end

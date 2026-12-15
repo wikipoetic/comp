@@ -89,6 +89,10 @@ class Song
 	 * @param sDir the song directory from which to load. */
 	void FinalizeLoading();
 	auto LoadFromSongDir(std::string sDir, Calc* calc = nullptr) -> bool;
+	// comp: on a background loading thread the image cache is left alone;
+	// the main thread calls PreloadCachedImages for the song afterwards
+	static void SetLoadingInBackground(bool b);
+	void PreloadCachedImages();
 	// This one takes the effort to reuse Steps pointers as best as it can
 	auto ReloadFromSongDir(const std::string& sDir) -> bool;
 	auto ReloadFromSongDir() -> bool { return ReloadFromSongDir(GetSongDir()); }

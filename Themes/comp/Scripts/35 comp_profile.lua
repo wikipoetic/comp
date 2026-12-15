@@ -277,14 +277,24 @@ function P.cardActor(w, h, opts)
         InitCommand = function(self) self:playcommand("Refresh") end,
         AvatarChangedMessageCommand = function(self) self:playcommand("Refresh") end,
         CompProfileChangedMessageCommand = function(self) self:playcommand("Refresh") end,
+        -- with Etterna Online on, the card shows the online profile
+        LoginMessageCommand = function(self) self:playcommand("Refresh") end,
+        LogOutMessageCommand = function(self) self:playcommand("Refresh") end,
+        OnlineUpdateMessageCommand = function(self) self:playcommand("Refresh") end,
+        CompOnlineToggledMessageCommand = function(self) self:playcommand("Refresh") end,
         RefreshCommand = function(self)
             local profile = PROFILEMAN:GetProfile(PLAYER_1)
             if profile == nil then return end
             P.evaluate()
             local e = P.lastEstimate or {}
-            local name = profile:GetDisplayName()
-            self:GetChild("Name"):settext(name ~= "" and name or "Player")
-            self:GetChild("Rating"):settextf("%.2f", profile:GetPlayerRating())
+            local id = COMP.online and COMP.online.identity() or
+                {name = profile:GetDisplayName(), rating = profile:GetPlayerRating(), rank = 0, avatar = getAvatarPath()}
+            self:GetChild("Name"):settext(id.name ~= "" and id.name or "Player")
+            if id.rank and id.rank > 0 then
+                self:GetChild("Rating"):settextf("#%d   %.2f", id.rank, id.rating)
+            else
+                self:GetChild("Rating"):settextf("%.2f", id.rating)
+            end
             local dan = self:GetChild("Dan")
             if e.dan then
                 dan:visible(true):Load(COMP.dans.badgePath(e.dan, e.family))
@@ -303,7 +313,7 @@ function P.cardActor(w, h, opts)
                 self:GetChild("B" .. i):playcommand("SetBadge", {achievement = featured[i]})
             end
             local avatar = self:GetChild("Avatar")
-            avatar:Load(getAvatarPath())
+            avatar:Load(id.avatar or getAvatarPath())
             avatar:zoomto(av, av)
         end,
         U.rect(0, 0, w, h, U.SURFACE),

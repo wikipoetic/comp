@@ -11,6 +11,7 @@
 
 mod chart;
 mod convert;
+mod picture;
 mod realm;
 
 use std::ffi::{c_char, CStr};

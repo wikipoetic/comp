@@ -56,6 +56,8 @@ class ScreenSelectMusic : public ScreenWithMenuElements
 	bool can_open_options_list(PlayerNumber pn);
 
 	virtual void DifferentialReload();
+	// comp: the wheel part, once a background song load is done
+	void OnSongsReloaded();
 
 	void PlayReplay(HighScore* score);
 

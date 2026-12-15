@@ -29,6 +29,7 @@
 #include "Etterna/MinaCalc/MinaCalc.h"
 #include "Etterna/FileTypes/XmlFileUtil.h"
 #include "DownloadManager.h"
+#include "Etterna/Screen/Others/ScreenSelectMusic.h"
 
 #include <numeric>
 #include <algorithm>
@@ -110,6 +111,9 @@ SongManager::SongManager()
 
 SongManager::~SongManager()
 {
+	// comp: stop a background load first (it waits for the current song)
+	m_bgReload.reset();
+
 	// Unregister with Lua.
 	LUA->UnsetGlobal("SONGMAN");
 
@@ -133,6 +137,18 @@ SongManager::InitAll(LoadingWindow* ld)
 bool
 SongManager::InstallSmzip(const std::string& sZipFile)
 {
+	std::string msg;
+	const auto ok = ExtractSmzip(sZipFile, msg);
+	if (!msg.empty())
+		SCREENMAN->SystemMessage(msg);
+	return ok;
+}
+
+// comp: the unzip part of InstallSmzip, without messages, so it can run on
+// the background loading thread
+bool
+SongManager::ExtractSmzip(const std::string& sZipFile, std::string& message)
+{
 	miniz_cpp::zip_file fi;
 	try {
 		fi.load(sZipFile);
@@ -141,6 +157,7 @@ SongManager::InstallSmzip(const std::string& sZipFile)
 									"may not exist or is bad : {}",
 									sZipFile,
 									e.what());
+		message = "Couldn't open the downloaded pack " + Basename(sZipFile);
 		return false;
 	}
 	// no ext
@@ -183,6 +200,7 @@ SongManager::InstallSmzip(const std::string& sZipFile)
 	}
 	else {
 		Locator::getLogger()->error("Found no folders in zip {}...", sZipFile);
+		message = "No song folders in " + Basename(sZipFile);
 		return false;
 	}
 
@@ -207,9 +225,8 @@ SongManager::InstallSmzip(const std::string& sZipFile)
 		}
 	}
 
-	auto msg = fmt::format(
+	message = fmt::format(
 	  "Finished extracting {} files for pack {}", filecnt, doot);
-	SCREENMAN->SystemMessage(msg);
 	return true;
 }
 
@@ -218,47 +235,78 @@ static LocalizedString UNLOADING_SONGS("SongManager", "Unloading songs...");
 static LocalizedString SANITY_CHECKING_GROUPS("SongManager",
 											  "Sanity checking groups...");
 
-// See InitSongsFromDisk for any comment clarification -mina
-auto
-SongManager::DifferentialReload() -> int
+// comp: new songs (downloaded packs, Ctrl+Q, imported maps) load in the
+// background so the game keeps running. A worker thread unzips the packs
+// and parses the new song folders -- the same Song::LoadFromSongDir the
+// threaded startup load uses, with its own Calc -- and the main thread then
+// adds the finished songs to the lists in one go (UpdateBackgroundReload),
+// outside gameplay.
+struct SongManager::BackgroundReload
 {
-	MESSAGEMAN->Broadcast("DFRStarted");
-	FILEMAN->FlushDirCache(SpecialFiles::SONGS_DIR);
-	FILEMAN->FlushDirCache(ADDITIONAL_SONGS_DIR);
-	FILEMAN->FlushDirCache(EDIT_SUBDIR);
-	auto newsongs = 0;
-	newsongs += DifferentialReloadDir(SpecialFiles::SONGS_DIR);
-	newsongs += DifferentialReloadDir(ADDITIONAL_SONGS_DIR);
-	LoadEnabledSongsFromPref();
+	struct Loaded
+	{
+		std::string root;  // songs folder the group is in
+		std::string group; // group folder name
+		std::string dir;   // song folder, as LoadFromSongDir got it
+		Song* song;
+	};
 
-	Message msg("DFRFinished");
-	msg.SetParam("newsongs", newsongs);
-	MESSAGEMAN->Broadcast(msg);
-	return newsongs;
-}
+	std::thread worker;
+	std::atomic<bool> done{ false };
+	std::atomic<bool> cancel{ false };
+	std::atomic<int> loadedCount{ 0 };
 
-// See LoadStepManiaSongDir for any comment clarification -mina
-auto
-SongManager::DifferentialReloadDir(string dir) -> int
+	// inputs, fixed before the worker starts
+	std::vector<std::string> zips;
+	std::vector<std::string> roots;
+	std::unordered_set<std::string> known; // lowercased dirs already loaded
+	std::function<void(const InstallResults&)> onInstalled;
+
+	// outputs, read by the main thread once done
+	InstallResults installResults;
+	std::vector<Loaded> loaded;
+
+	std::mutex textMutex;
+	std::string text;
+
+	void setText(const std::string& s)
+	{
+		std::lock_guard<std::mutex> lk(textMutex);
+		text = s;
+	}
+	auto getText() -> std::string
+	{
+		std::lock_guard<std::mutex> lk(textMutex);
+		return text;
+	}
+
+	~BackgroundReload()
+	{
+		cancel = true;
+		if (worker.joinable())
+			worker.join();
+		// songs that never made it into the lists
+		for (auto& l : loaded)
+			delete l.song;
+	}
+};
+
+// the song folders below one songs folder, grouped by pack
+static auto
+ScanSongFolders(std::string dir,
+				const std::function<bool(const std::string&)>& isSongDir)
+  -> std::vector<Group>
 {
 	if (dir.back() != '/') {
 		dir += "/";
 	}
-
-	auto newsongs = 0;
-
 	std::vector<std::string> folders;
 	FILEMAN->GetDirListing(dir + "*", folders, ONLY_DIR);
 
 	std::vector<Group> groups;
 	Group unknownGroup("Unknown Group");
-	int songCount;
-	int songIndex;
-
-	songCount = 0;
 	for (const auto& folder : folders) {
-		if (IsSongDir(dir + folder)) {
-			songCount++;
+		if (isSongDir(dir + folder)) {
 			unknownGroup.songs.emplace_back(SongDir(folder));
 		} else {
 			std::vector<std::string> songdirs;
@@ -267,75 +315,184 @@ SongManager::DifferentialReloadDir(string dir) -> int
 			for (auto& song : songdirs) {
 				group.songs.emplace_back(SongDir(song));
 			}
-
 			groups.emplace_back(group);
-			songCount += group.songs.size();
 		}
 	}
 	if (!unknownGroup.songs.empty()) {
 		groups.emplace_back(unknownGroup);
-		songCount += unknownGroup.songs.size();
+	}
+	return groups;
+}
+
+static void
+RunBackgroundReload(SongManager::BackgroundReload* job,
+					std::function<bool(const std::string&)> isSongDir)
+{
+	// 1. unzip the downloaded packs
+	for (const auto& zip : job->zips) {
+		job->setText("Extracting:\n" + Basename(zip));
+		std::string message;
+		const auto ok = SongManager::ExtractSmzip(zip, message);
+		job->installResults.emplace_back(ok, message);
 	}
 
-	if (songCount == 0) {
-		return 0;
+	// 2. parse the song folders that aren't loaded yet
+	for (const auto& root : job->roots) {
+		FILEMAN->FlushDirCache(root);
 	}
+	FILEMAN->FlushDirCache(EDIT_SUBDIR);
 
-	songIndex = 0;
-
-	for (auto& group : groups) {
-		auto& songDirs = group.songs;
-		auto loaded = 0;
-
-		SongPointerVector& index_entry = m_mapSongGroupIndex[group.name];
-		std::string group_base_name = Basename(group.name);
-		for (auto& songDir : songDirs) {
-			// skip any dir we've already loaded -mina
-			std::string hur = make_lower(songDir + "/");
-			if (m_SongsByDir.count(hur) != 0u) {
-				continue;
+	auto calc = std::make_unique<Calc>();
+	Song::SetLoadingInBackground(true);
+	std::unordered_set<std::string> seen;
+	for (const auto& root : job->roots) {
+		if (job->cancel)
+			break;
+		auto groups = ScanSongFolders(root, isSongDir);
+		for (auto& group : groups) {
+			for (auto& songDir : group.songs) {
+				if (job->cancel)
+					break;
+				const auto key = make_lower(songDir + "/");
+				if (job->known.count(key) != 0u || !seen.insert(key).second) {
+					continue;
+				}
+				job->setText("Loading:\n" + group.name + "\n" +
+							 Basename(songDir));
+				auto pNewSong = new Song;
+				if (!pNewSong->LoadFromSongDir(songDir, calc.get())) {
+					delete pNewSong;
+					continue;
+				}
+				if (group.name == "Unknown Group") {
+					pNewSong->m_sGroupName = "Ungrouped Songs";
+				}
+				job->loaded.push_back({ root, group.name, songDir, pNewSong });
+				++job->loadedCount;
 			}
-
-			auto pNewSong = new Song;
-			if (!pNewSong->LoadFromSongDir(songDir)) {
-				delete pNewSong;
-				continue;
-			}
-			if (group.name == "Unknown Group") {
-				pNewSong->m_sGroupName = "Ungrouped Songs";
-			}
-			SONGMAN->AddSongToList(pNewSong);
-			SONGMAN->AddKeyedPointers(pNewSong);
-			index_entry.emplace_back(pNewSong);
-
-			// Update nsman to keep us from getting disconnected
-			NSMAN->Update(0.0F);
-
-			Message msg("DFRUpdate");
-			msg.SetParam("txt",
-						 "Loading:\n" + group.name + "\n" +
-						   pNewSong->GetDisplayMainTitle());
-			MESSAGEMAN->Broadcast(msg);
-			SCREENMAN->Draw(); // not sure if this needs to be handled better
-							   // (more safely?) or if its fine-mina
-
-			loaded++;
-			songIndex++;
-			newsongs++;
 		}
+	}
+	Song::SetLoadingInBackground(false);
+	job->done = true;
+}
 
-		if (loaded == 0) {
+auto
+SongManager::DifferentialReload() -> int
+{
+	StartBackgroundReload();
+	return 0;
+}
+
+void
+SongManager::StartBackgroundReload(
+  std::vector<std::string> zips,
+  std::function<void(const InstallResults&)> onInstalled)
+{
+	if (m_bgReload != nullptr) {
+		// one at a time; downloads wait in DLMAN until this one is done
+		if (zips.empty())
+			m_bgReloadAgain = true;
+		else
+			Locator::getLogger()->warn(
+			  "StartBackgroundReload with packs while one is running");
+		return;
+	}
+
+	auto job = std::make_unique<BackgroundReload>();
+	job->zips = std::move(zips);
+	job->onInstalled = std::move(onInstalled);
+	job->roots = { SpecialFiles::SONGS_DIR, ADDITIONAL_SONGS_DIR };
+	for (const auto& entry : m_SongsByDir) {
+		job->known.insert(entry.first);
+	}
+	m_bgReloadAgain = false;
+	m_bgReloadTextTimer = 0.F;
+
+	MESSAGEMAN->Broadcast("DFRStarted");
+	Locator::getLogger()->info("Background song load started ({} packs to "
+							   "install)",
+							   job->zips.size());
+	auto* raw = job.get();
+	m_bgReload = std::move(job);
+	raw->worker = std::thread(RunBackgroundReload, raw, [](const std::string& d) {
+		return IsSongDir(d);
+	});
+}
+
+void
+SongManager::UpdateBackgroundReload(float fDeltaSeconds, bool canApply)
+{
+	if (m_bgReload == nullptr) {
+		if (m_bgReloadAgain && canApply)
+			StartBackgroundReload();
+		return;
+	}
+	auto& job = *m_bgReload;
+
+	if (!job.done) {
+		// what it's on, for the themes' loading box (not during gameplay)
+		m_bgReloadTextTimer += fDeltaSeconds;
+		if (canApply && m_bgReloadTextTimer > 0.25F) {
+			m_bgReloadTextTimer = 0.F;
+			const auto text = job.getText();
+			if (!text.empty()) {
+				Message msg("DFRUpdate");
+				msg.SetParam("txt", text);
+				msg.SetParam("loaded", job.loadedCount.load());
+				MESSAGEMAN->Broadcast(msg);
+			}
+		}
+		return;
+	}
+	if (!canApply)
+		return; // new songs join the lists after gameplay
+
+	job.worker.join();
+
+	// add the new songs (main thread, quick)
+	auto newsongs = 0;
+	std::map<std::pair<std::string, std::string>, int> groups;
+	for (auto& l : job.loaded) {
+		// something else loaded it meanwhile
+		if (m_SongsByDir.count(make_lower(l.dir + "/")) != 0u) {
+			delete l.song;
+			l.song = nullptr;
 			continue;
 		}
-		Locator::getLogger()->info("Differential load of {} songs from \"{}\"",
-									loaded,
-									(dir + group.name).c_str());
-
-		AddGroup(dir, group.name);
-		IMAGECACHE->CacheImage("Banner",
-							   GetSongGroupBannerPath(dir + group.name));
+		AddSongToList(l.song);
+		AddKeyedPointers(l.song);
+		m_mapSongGroupIndex[l.group].emplace_back(l.song);
+		l.song->PreloadCachedImages();
+		groups[{ l.root, l.group }]++;
+		l.song = nullptr;
+		newsongs++;
 	}
-	return newsongs;
+	job.loaded.clear();
+	for (const auto& g : groups) {
+		const auto& root = g.first.first;
+		const auto& group = g.first.second;
+		Locator::getLogger()->info(
+		  "Differential load of {} songs from \"{}\"", g.second, root + group);
+		AddGroup(root, group);
+		IMAGECACHE->CacheImage("Banner", GetSongGroupBannerPath(root + group));
+	}
+	LoadEnabledSongsFromPref();
+
+	// take the job off first: the callbacks may start another load
+	auto finished = std::move(m_bgReload);
+	if (finished->onInstalled)
+		finished->onInstalled(finished->installResults);
+
+	Locator::getLogger()->info("Background song load finished: {} new songs",
+							   newsongs);
+	Message msg("DFRFinished");
+	msg.SetParam("newsongs", newsongs);
+	MESSAGEMAN->Broadcast(msg);
+
+	// the C++ wheel (themes with a Lua wheel reload on DFRFinished)
+	auto* screen = SCREENMAN->GetScreen(0);
+	if (screen && screen->GetName() == "ScreenSelectMusic")
+		static_cast<ScreenSelectMusic*>(screen)->OnSongsReloaded();
 }
 
 template<typename T>
