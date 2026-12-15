@@ -1,4 +1,12 @@
 local openedGroup = ""
+-- comp: the EtternaOnline profile while Etterna Online is on and logged in
+local function onlineId()
+    if COMP and COMP.online and COMP.online.identity then
+        local id = COMP.online.identity()
+        if id.online then return id end
+    end
+    return nil
+end
 local t = Def.ActorFrame {
     Name = "PlayerInfoFrame",
     BeginCommand = function(self)
@@ -40,6 +48,9 @@ local t = Def.ActorFrame {
         playerConfig:save()
     end,
     OnlineUpdateMessageCommand = function(self)
+        self:playcommand("Set")
+    end,
+    CompOnlineToggledMessageCommand = function(self)
         self:playcommand("Set")
     end,
     OptionUpdatedMessageCommand = function(self, params)
@@ -340,8 +351,12 @@ t[#t+1] = UIElements.SpriteButton(1, 1, nil) .. {
     AvatarChangedMessageCommand = function(self)
         self:playcommand("Set")
     end,
+    OnlineAvatarDownloadedMessageCommand = function(self)
+        self:playcommand("Set")
+    end,
     SetCommand = function(self)
-        self:Load(getAvatarPath(PLAYER_1))
+        local id = onlineId()
+        self:Load(id and id.avatar or getAvatarPath(PLAYER_1))
         self:zoomto(actuals.AvatarWidth, actuals.AvatarWidth)
     end,
     MouseOverCommand = function(self)
@@ -436,9 +451,13 @@ t[#t+1] = Def.ActorFrame {
             registerActorToColorConfigElement(self, "main", "PrimaryText")
         end,
         SetCommand = function(self)
-            if DLMAN:IsLoggedIn() then
-                local pn = DLMAN:GetUsername()
-                self:settextf("%s (#%d)", pn, DLMAN:GetSkillsetRank("Overall"))
+            local id = onlineId()
+            if id then
+                if id.rank > 0 then
+                    self:settextf("%s (#%d)", id.name, id.rank)
+                else
+                    self:settext(id.name)
+                end
             else
                 self:settext(profile:GetDisplayName())
             end
@@ -534,11 +553,7 @@ t[#t+1] = Def.ActorFrame {
             registerActorToColorConfigElement(self, "main", "PrimaryText")
         end,
         SetCommand = function(self)
-            if DLMAN:IsLoggedIn() then
-                self:settextf("%s:", translations["PlayerRatings"])
-            else
-                self:settextf("%s:", translations["PlayerRating"])
-            end
+            self:settextf("%s:", translations["PlayerRating"])
         end
     },
     UIElements.TextToolTip(1, 1, "Common Normal") .. {
@@ -552,12 +567,8 @@ t[#t+1] = Def.ActorFrame {
             registerActorToColorConfigElement(self, "main", "SecondaryText")
         end,
         SetCommand = function(self)
-            local offlinerating = profile:GetPlayerRating()
-            if DLMAN:IsLoggedIn() then
-                self:settextf("%s - %5.2f", translations["OfflineRating"], offlinerating)
-            else
-                self:settextf("%5.2f", offlinerating)
-            end
+            local id = onlineId()
+            self:settextf("%5.2f", id and id.rating or profile:GetPlayerRating())
         end,
         PlayerRatingUpdatedMessageCommand = function(self)
             self:playcommand("Set")
@@ -585,11 +596,8 @@ t[#t+1] = Def.ActorFrame {
             registerActorToColorConfigElement(self, "main", "SecondaryText")
         end,
         SetCommand = function(self)
-            if DLMAN:IsLoggedIn() then
-                self:settextf("%s - %5.2f", translations["OnlineRating"], DLMAN:GetSkillsetRating("Overall"))
-            else
-                self:settext("")
-            end
+            -- comp: one rating only (online while logged in, else local)
+            self:settext("")
         end,
         MouseOverCommand = function(self)
             self:diffusealpha(hoverAlpha)

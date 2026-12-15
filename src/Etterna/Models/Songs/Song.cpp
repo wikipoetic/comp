@@ -1678,6 +1678,8 @@ Song::GetChartsOfCurrentGameMode() const
 
 	std::vector<Steps*> steps;
 	for (auto type : types) {
+		if (!GAMEMAN->CompStepsTypeShown(type))
+			continue;
 		auto tmp = GetStepsByStepsType(type);
 
 		auto comp = [](const Steps* a, const Steps* b) {

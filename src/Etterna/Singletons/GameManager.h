@@ -54,6 +54,9 @@ class GameManager
 	auto GetGameFromIndex(int index) -> const Game*;
 
 	auto GetStepsTypeInfo(StepsType st) -> const StepsTypeInfo&;
+	// comp: false for a non-4K steps type while "4K only" (Preference
+	// Comp4KOnly) is on, so the wheel and chart lists skip those charts
+	auto CompStepsTypeShown(StepsType st) -> bool;
 	auto StringToStepsType(std::string sStepsType) -> StepsType;
 	auto StringToGame(const std::string& sGame) -> const Game*;
 	auto GameAndStringToStyle(const Game* pGame, const std::string& sStyle)

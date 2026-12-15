@@ -1,3 +1,12 @@
+-- comp: the EtternaOnline profile while Etterna Online is on and logged in
+local function onlineId()
+    if COMP and COMP.online and COMP.online.identity then
+        local id = COMP.online.identity()
+        if id.online then return id end
+    end
+    return nil
+end
+
 local focused = false
 local t = Def.ActorFrame {
     Name = "ProfilePageFile",
@@ -969,11 +978,11 @@ local function createList()
                     -- even indices are the ratings
                     -- odd indices are the titles
                     if i % 2 == 0 then
-                        if DLMAN:IsLoggedIn() then
-                            local lrating = profile:GetPlayerSkillsetRating(skillset)
+                        if onlineId() then
+                            -- comp: online rating and rank only
                             local orating = DLMAN:GetSkillsetRating(skillset)
                             local rank = DLMAN:GetSkillsetRank(skillset)
-                            self:settextf("%5.2f (#%d) / %5.2f", orating, rank, lrating)
+                            self:settextf("%5.2f (#%d)", orating, rank)
                             self:diffuse(colorByMSD(orating))
                         else
                             local rating = profile:GetPlayerSkillsetRating(skillset)
@@ -1062,8 +1071,12 @@ local function createList()
                 AvatarChangedMessageCommand = function(self)
                     self:playcommand("Set")
                 end,
+                UpdateLoginStatusCommand = function(self)
+                    self:playcommand("Set")
+                end,
                 SetCommand = function(self)
-                    self:Load(getAvatarPath(PLAYER_1))
+                    local id = onlineId()
+                    self:Load(id and id.avatar or getAvatarPath(PLAYER_1))
                     self:zoomto(actuals.AvatarSize, actuals.AvatarSize)
                 end
             },
@@ -1078,9 +1091,13 @@ local function createList()
                     registerActorToColorConfigElement(self, "main", "PrimaryText")
                 end,
                 SetCommand = function(self)
-                    if DLMAN:IsLoggedIn() then
-                        local rank = DLMAN:GetSkillsetRank("Overall")
-                        self:settextf("%s (#%d)", pname, rank)
+                    local id = onlineId()
+                    if id then
+                        if id.rank > 0 then
+                            self:settextf("%s (#%d)", id.name, id.rank)
+                        else
+                            self:settext(id.name)
+                        end
                     else
                         self:settext(pname)
                     end
@@ -1162,8 +1179,8 @@ local function createList()
                     local bg = self:GetChild("BG")
 
                     if self.ratings then
-                        if DLMAN:IsLoggedIn() then
-                            txt:settextf("%s (%s):", translations["PlayerRatings"], translations["OnlineSlashOffline"])
+                        if onlineId() then
+                            txt:settextf("%s (%s):", translations["PlayerRatings"], translations["OnlineServer"])
                         else
                             txt:settextf("%s:", translations["PlayerRatings"])
                         end

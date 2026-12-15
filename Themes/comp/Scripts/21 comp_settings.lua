@@ -431,6 +431,16 @@ local function songSelectOptions()
             },
             ChoiceIndexGetter = function() return COMP.preview.enabled() and "On" or "Off" end,
         },
+        {
+            Name = "4K Only",
+            DisplayName = "4K Only",
+            Type = "SingleChoice",
+            Explanation = "On: hide every chart that isn't 4K (5K, 6K, 7K, 8K, ...). Songs with no 4K chart leave the wheel. Off shows every keymode.",
+            Directions = {
+                Toggle = function() COMP.keymode.set4kOnly(not COMP.keymode.only4k()) end,
+            },
+            ChoiceIndexGetter = function() return COMP.keymode.only4k() and "On" or "Off" end,
+        },
     }
 end
 

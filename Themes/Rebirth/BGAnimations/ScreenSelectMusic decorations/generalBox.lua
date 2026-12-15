@@ -11,6 +11,12 @@ local t = Def.ActorFrame {
     end,
     OnlineUpdateMessageCommand = function(self)
         self:playcommand("UpdateLoginStatus")
+    end,
+    CompOnlineToggledMessageCommand = function(self)
+        self:playcommand("UpdateLoginStatus")
+    end,
+    OnlineAvatarDownloadedMessageCommand = function(self)
+        self:playcommand("UpdateLoginStatus")
     end
 }
 

@@ -56,6 +56,15 @@ function O.identity()
     return id
 end
 
+-- the online identity for one local profile (title menu list): only the
+-- loaded profile is logged in, so any other one gets nil
+function O.identityFor(profile)
+    if not O.loggedIn() or profile == nil then return nil end
+    local current = PROFILEMAN:GetProfile(PLAYER_1)
+    if current == nil or current:GetGUID() ~= profile:GetGUID() then return nil end
+    return O.identity()
+end
+
 -- the token Rebirth saved for this profile, if any
 local function savedLogin()
     if playerConfig == nil then return nil, nil end
@@ -147,6 +156,33 @@ end
 COMP.onProfileLoaded(function()
     if O.enabled() then O.resume() end
 end)
+
+---------------------------------------------------------------------------
+-- 4K only: hides every chart that isn't 4 keys from the wheel and the
+-- chart lists (Preference Comp4KOnly, read by the engine)
+
+COMP.keymode = {}
+
+function COMP.keymode.only4k()
+    return PREFSMAN:PreferenceExists("Comp4KOnly") and PREFSMAN:GetPreference("Comp4KOnly") == true
+end
+
+function COMP.keymode.set4kOnly(on)
+    if not PREFSMAN:PreferenceExists("Comp4KOnly") then
+        SCREENMAN:SystemMessage("This build of comp can't filter keymodes.")
+        return
+    end
+    on = not not on
+    PREFSMAN:SetPreference("Comp4KOnly", on)
+    PREFSMAN:SavePreferences()
+    -- rebuild the wheel so hidden songs leave (or come back) right away
+    local top = SCREENMAN:GetTopScreen()
+    if top and top.GetMusicWheel and top:GetMusicWheel() then
+        top:GetMusicWheel():ReloadSongList()
+    end
+    MESSAGEMAN:Broadcast("CompKeymodeFilterChanged", {only4k = on})
+    SCREENMAN:SystemMessage(on and "4K only: other keymodes are hidden." or "Showing every keymode.")
+end
 
 ---------------------------------------------------------------------------
 -- chart preview switch (song select)

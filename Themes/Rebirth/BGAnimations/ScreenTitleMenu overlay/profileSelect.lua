@@ -200,6 +200,14 @@ local function generateItems()
     end
 
 
+    -- comp: the EtternaOnline profile of the logged-in profile, else nil
+    local function onlineIdFor(profile)
+        if COMP and COMP.online and COMP.online.identityFor then
+            return COMP.online.identityFor(profile)
+        end
+        return nil
+    end
+
     local function generateItem(i)
         local index = i
         local profile = nil
@@ -217,6 +225,11 @@ local function generateItems()
             ProfileRenamedMessageCommand = function(self)
                 self:playcommand("Set")
             end,
+            LoginMessageCommand = function(self) self:playcommand("Set") end,
+            LogOutMessageCommand = function(self) self:playcommand("Set") end,
+            OnlineUpdateMessageCommand = function(self) self:playcommand("Set") end,
+            OnlineAvatarDownloadedMessageCommand = function(self) self:playcommand("Set") end,
+            CompOnlineToggledMessageCommand = function(self) self:playcommand("Set") end,
             MovedPageMessageCommand = function(self)
                 index = (page-1) * numItems + i
                 self:playcommand("Set")
@@ -318,7 +331,8 @@ local function generateItems()
                     self:halign(0):valign(0)
                 end,
                 SetCommand = function(self)
-                    self:Load(getAssetPathFromProfileID("avatar", id))
+                    local oid = onlineIdFor(profile)
+                    self:Load(oid and oid.avatar or getAssetPathFromProfileID("avatar", id))
                     self:zoomto(actuals.AvatarWidth, actuals.ItemHeight)
                 end
             },
@@ -343,7 +357,11 @@ local function generateItems()
                     end,
                     SetCommand = function(self)
                         if profile then
+                            local oid = onlineIdFor(profile)
                             local name = profile:GetDisplayName()
+                            if oid then
+                                name = oid.rank > 0 and string.format("%s (#%d)", oid.name, oid.rank) or oid.name
+                            end
                             self:visible(false)
                             self:truncateToWidth(name, (actuals.RatingLeftGap - actuals.AvatarWidth - actuals.NameLeftGap) - textzoomFudge - 25)
                             self:visible(true)
@@ -450,8 +468,12 @@ local function generateItems()
                     end,
                     SetCommand = function(self)
                         if profile then
-                            local rating = profile:GetPlayerRating()
-                            self:settextf("%s - %5.2f", translations["OfflineRating"], rating)
+                            local oid = onlineIdFor(profile)
+                            if oid then
+                                self:settextf("%s - %5.2f", translations["OnlineRating"], oid.rating)
+                            else
+                                self:settextf("%s - %5.2f", translations["OfflineRating"], profile:GetPlayerRating())
+                            end
                         end
                     end
                 }

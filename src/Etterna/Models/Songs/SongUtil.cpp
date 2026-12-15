@@ -1125,7 +1125,7 @@ SongUtil::GetPlayableStepsTypes(const Song* pSong, set<StepsType>& vOut)
 		auto iNumPlayers = GAMESTATE->GetNumPlayersEnabled();
 		iNumPlayers = std::max(iNumPlayers, 1);
 
-		if (bShowThisStepsType)
+		if (bShowThisStepsType && GAMEMAN->CompStepsTypeShown(st))
 			vOut.insert(st);
 	}
 }

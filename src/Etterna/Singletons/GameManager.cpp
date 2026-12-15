@@ -9,6 +9,7 @@
 #include "RageUtil/Utils/RageUtil.h"
 #include "Etterna/Models/StepsAndStyles/Style.h"
 #include "ThemeManager.h"
+#include "Etterna/Models/Misc/Preference.h"
 
 GameManager* GAMEMAN =
   nullptr; // global and accessible from anywhere in our program
@@ -1542,6 +1543,17 @@ GameManager::GetStepsTypesForGame(const Game* pGame,
 
 		aStepsTypeAddTo.push_back(st);
 	}
+}
+
+// comp: "4K only" hides every chart that isn't 4 columns
+static Preference<bool> comp4KOnly("Comp4KOnly", false);
+
+auto
+GameManager::CompStepsTypeShown(StepsType st) -> bool
+{
+	if (!comp4KOnly.Get() || st < 0 || st >= NUM_StepsType)
+		return true;
+	return GetStepsTypeInfo(st).iNumTracks == 4;
 }
 
 void
