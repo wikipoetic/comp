@@ -184,6 +184,7 @@ local BASE_ROWS = {
     {kind = "toggle", param = "receptorFeedback", label = "Receptor feedback"},
     {kind = "toggle", param = "showKeys", label = "Receptors", on = "Shown", off = "Hidden"},
     {kind = "number", param = "keyScale", label = "Receptor size", step = 0.05, min = 0.3, max = 2},
+    {kind = "number", param = "bodyScale", label = "Long note width", step = 0.05, min = 0.5, max = 1},
     {kind = "toggle", param = "explosions", label = "Hit lighting"},
     {kind = "playfield", label = "Playfield width"},
     {kind = "mode", label = "Note colours"},
@@ -462,7 +463,7 @@ local function lanePreview(col)
         PvCommand = function(self)
             local b = look.body
             self:visible(b ~= nil)
-            if b then self:Load(b.path):valign(1):zoomto(O.UNIT, HOLD_LEN):y(headY) end
+            if b then self:Load(b.path):valign(1):zoomto(O.UNIT * look.bodyScale, HOLD_LEN):y(headY) end
         end,
     }
     lane[#lane + 1] = Def.Sprite {

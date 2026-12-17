@@ -38,8 +38,9 @@ O.GAMES = {"dance", "kb7"}
 O.JUDGES = {"hit300g", "hit300", "hit200", "hit100", "hit50", "hit0"}
 O.BUILTIN = {name = "Default", path = "/Themes/comp/Skins/Default"}
 -- comp-skin.json / noteskin files version; older skins are rebuilt at start
--- (3: long notes the right way round in Reverse)
-O.DATA_VERSION = 3
+-- (3: long notes the right way round in Reverse; 4: body starts behind
+-- the head)
+O.DATA_VERSION = 6
 
 -- note colour copies, in the engine's order (NoteType); 64th and finer
 -- share the last
@@ -71,6 +72,7 @@ O.PARAMS = {
     keyOffset = 0,
     showKeys = true,
     receptorFeedback = true, -- pressed look while a key is held
+    bodyScale = 1, -- long note body (and tail) width, of the column
     colorMode = "lane", -- see O.COLOR_MODES; a lane without a colour keeps the skin's own
     anchor = "osu", -- "osu": notes land with their edge on the line; "center"
     explosions = true,
@@ -243,14 +245,14 @@ FallbackNoteSkin=default
 [NoteDisplay]
 TapNoteAnimationIsVivid=0
 DrawHoldHeadForTapsOnSameRow=1
-StartDrawingHoldBodyOffsetFromHead=0
+StartDrawingHoldBodyOffsetFromHead=%d
 StopDrawingHoldBodyOffsetFromTail=0
 HoldLetGoGrayPercent=.25
 HoldHeadIsAboveWavyParts=1
 HoldTailIsAboveWavyParts=1
 ReverseDrawOrder=1101
 FlipHeadAndTailWhenReverse=1
-FlipHoldBodyWhenReverse=0
+FlipHoldBodyWhenReverse=1
 TapNoteAdditionTextureCoordOffsetX=0
 TapNoteAdditionTextureCoordOffsetY=0
 TapNoteNoteColorTextureCoordSpacingX=0
@@ -267,11 +269,25 @@ HoldHeadNoteColorCount=8
 HoldHeadNoteColorType=Denominator
 ]]
 
-local function writeNoteskinFiles(name)
+-- how far past the hold's start the body begins: from the middle of the
+-- head (the head is drawn over it), as in osu! and Etterna skins. Notes sit
+-- with their edge on the hit line ("osu" anchor), so that is half a head
+-- past the hold's start; centred notes need no offset.
+local function bodyOffset(data)
+    local km = data and data.keys and (data.keys["4"] or select(2, next(data.keys)))
+    local c = km and km.columns and km.columns[1]
+    local head = c and (c.head or c.note)
+    if not head or not head.w or head.w <= 0 then return 0 end
+    if O.param(data, "anchor") == "center" then return 0 end
+    local h = O.UNIT * head.h / head.w * (O.param(data, "noteScale") or 1)
+    return math.floor(h / 2 + 0.5)
+end
+
+local function writeNoteskinFiles(name, data)
     for _, game in ipairs(O.GAMES) do
         local dir = "/NoteSkins/" .. game .. "/" .. O.PREFIX .. name .. "/"
         COMP.writeFile(dir .. "NoteSkin.lua", NOTESKIN_LUA:format(name))
-        COMP.writeFile(dir .. "metrics.ini", METRICS)
+        COMP.writeFile(dir .. "metrics.ini", METRICS:format(bodyOffset(data)))
     end
 end
 
@@ -517,7 +533,7 @@ end
 function O.rebuild(name)
     local data = O.load(name)
     if not data or CompOskStrip == nil then return end
-    writeNoteskinFiles(name)
+    writeNoteskinFiles(name, data)
     local used = {}
     for _, km in pairs(data.keys or {}) do
         for col, c in ipairs(km.columns or {}) do
@@ -762,6 +778,7 @@ function O.look(name, data, keys, col, down)
         key = pathOf(name, c.key), keyDown = pathOf(name, c.keyDown), hint = pathOf(name, c.hint),
         noteV = O.param(data, "anchor") == "center" and 0.5 or (down and 1 or 0),
         noteZoom = O.param(data, "noteScale"),
+        bodyScale = O.param(data, "bodyScale"),
         keyV = keyV,
         keyY = down and keyOffset or -keyOffset,
         keyZoom = keyZoom,
@@ -796,7 +813,13 @@ function O.part(name, data, keys, col, element, opts)
     elseif element:find("Head") then
         return notePic(L.head)
     elseif element:find("Body") then
-        return Def.Sprite {Texture = L.body and L.body.path or BLANK}
+        -- the engine draws the body at the sprite's own width
+        return Def.Sprite {
+            Texture = L.body and L.body.path or BLANK,
+            InitCommand = function(self)
+                if L.bodyScale ~= 1 then self:setsize(self:GetWidth() * L.bodyScale, self:GetHeight()) end
+            end,
+        }
     elseif el:find("bottomcap") or el:find("topcap") then
         return Def.Sprite {Texture = BLANK}
     elseif el:find("tail") then
@@ -805,8 +828,7 @@ function O.part(name, data, keys, col, element, opts)
         -- NoteFlipWhenUpsideDown)
         if L.tail == nil then return Def.Sprite {Texture = BLANK} end
         return drawn(L.tail, function(self)
-            self:zoom(L.noteZoom)
-            if not down then self:zoomy(-L.noteZoom) end
+            self:zoomx(L.bodyScale):zoomy(down and 1 or -1)
         end)
     elseif element == "Receptor" then
         local function keyPic(path, pressed)
