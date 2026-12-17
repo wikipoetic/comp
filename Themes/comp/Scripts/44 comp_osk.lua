@@ -37,13 +37,16 @@ O.GAME_OF_KEYS = {[4] = "dance", [6] = "dance", [7] = "kb7"}
 O.GAMES = {"dance", "kb7"}
 O.JUDGES = {"hit300g", "hit300", "hit200", "hit100", "hit50", "hit0"}
 O.BUILTIN = {name = "Default", path = "/Themes/comp/Skins/Default"}
+-- comp-skin.json / noteskin files version; older skins are rebuilt at start
+-- (3: long notes the right way round in Reverse)
+O.DATA_VERSION = 3
 
 -- note colour copies, in the engine's order (NoteType); 64th and finer
 -- share the last
 O.SNAPS = {"4th", "8th", "12th", "16th", "24th", "32nd", "48th", "64th+"}
 O.SNAP_COLORS = {"#FF4A4A", "#4A7DFF", "#B45CFF", "#FFE04A", "#FF6FD8", "#FF9F40", "#4AE3FF", "#6BFF7A"}
-O.COLOR_MODES = {"original", "lane", "snap"}
-O.COLOR_MODE_NAMES = {original = "The skin's own", lane = "By lane", snap = "By snap"}
+O.COLOR_MODES = {"lane", "snap"}
+O.COLOR_MODE_NAMES = {lane = "By lane", snap = "By snap"}
 
 local BUTTON_COLUMNS = {
     [4] = {Left = 1, Down = 2, Up = 3, Right = 4},
@@ -68,7 +71,7 @@ O.PARAMS = {
     keyOffset = 0,
     showKeys = true,
     receptorFeedback = true, -- pressed look while a key is held
-    colorMode = "original", -- see O.COLOR_MODES
+    colorMode = "lane", -- see O.COLOR_MODES; a lane without a colour keeps the skin's own
     anchor = "osu", -- "osu": notes land with their edge on the line; "center"
     explosions = true,
     explosionScale = 1,
@@ -246,7 +249,7 @@ HoldLetGoGrayPercent=.25
 HoldHeadIsAboveWavyParts=1
 HoldTailIsAboveWavyParts=1
 ReverseDrawOrder=1101
-FlipHeadAndTailWhenReverse=0
+FlipHeadAndTailWhenReverse=1
 FlipHoldBodyWhenReverse=0
 TapNoteAdditionTextureCoordOffsetX=0
 TapNoteAdditionTextureCoordOffsetY=0
@@ -274,9 +277,11 @@ end
 
 -- import a .osk / skin folder at path (a path on disk).
 -- Returns the noteskin name ("osu! <name>") or nil, error.
-function O.import(path)
+-- replace: import over the skin of the same name (comp's own skin);
+-- otherwise an existing skin is never overwritten: the new one gets "(2)"
+function O.import(path, replace)
     if CompOskUnpack == nil then return nil, "this build of comp can't read osu! skins" end
-    local rawDir, name = CompOskUnpack(path)
+    local rawDir, name = CompOskUnpack(path, replace)
     if rawDir == nil then return nil, name end
     local files = walk(rawDir, "", {}, 0)
     local find = resolver(files)
@@ -291,10 +296,11 @@ function O.import(path)
     local rawName = name
     name = COMP.safeName(title)
     if name == "" then name = rawName end
+    if not replace then name = O.freeName(name) end
     local outDir = dirOf(name)
     local convert = converter(rawDir, outDir)
     local data = {
-        format = "comp-osk", version = 2,
+        format = "comp-osk", version = O.DATA_VERSION,
         name = name,
         raw = rawName,
         title = title,
@@ -414,7 +420,10 @@ end
 
 -- note colours ------------------------------------------------------------
 
-function O.colorMode(data) return O.param(data, "colorMode") end
+function O.colorMode(data)
+    local m = O.param(data, "colorMode")
+    return O.COLOR_MODE_NAMES[m] and m or "lane" -- "original" (0.4.0) = lanes left as they are
+end
 
 function O.snapColor(data, i)
     local list = data and data.params and data.params.snapColors
@@ -435,8 +444,7 @@ local function noteColors(data, km, col)
     local mode, out = O.colorMode(data), {}
     for i = 1, #O.SNAPS do
         if mode == "snap" then out[i] = O.snapColor(data, i) or ""
-        elseif mode == "lane" then out[i] = km.columns[col].color or ""
-        else out[i] = "" end
+        else out[i] = km.columns[col].color or "" end
     end
     return out
 end
@@ -532,8 +540,43 @@ function O.rebuild(name)
     for id, r in pairs(data.strips or {}) do
         if not used[r.file] then data.strips[id] = nil end
     end
-    data.version = 2
+    data.version = O.DATA_VERSION
     O.save(name, data)
+end
+
+-- name, or "name (2)", "name (3)"... so no installed skin is overwritten
+function O.freeName(name)
+    local function taken(n)
+        return O.load(n) ~= nil or FILEMAN:DoesFileExist(dirOf(n) .. "NoteSkin.lua")
+    end
+    if not taken(name) then return name end
+    for i = 2, 999 do
+        local n = name .. " (" .. i .. ")"
+        if not taken(n) then return n end
+    end
+    return name
+end
+
+-- saves skin name, with all its edits, as a new skin called newName (the
+-- old one is left as it is). Returns the new noteskin name or nil, error.
+function O.saveAs(name, newName)
+    local data = O.load(name)
+    if not data then return nil, "no such skin" end
+    if CompOskCopyDir == nil then return nil, "this build of comp can't copy skins" end
+    newName = COMP.safeName(newName or "")
+    if newName == "" then return nil, "the name is empty" end
+    if O.freeName(newName) ~= newName then return nil, "a skin called " .. newName .. " already exists" end
+    local copy = COMP.jsonDecode(COMP.jsonEncode(data))
+    local rawFrom = O.RAW_DIR .. (data.raw or name) .. "/"
+    local rawTo = O.RAW_DIR .. newName .. "/"
+    if not CompOskCopyDir(rawFrom, rawTo) then return nil, "could not copy the skin's pictures" end
+    CompOskCopyDir(dirOf(name) .. "img/", dirOf(newName) .. "img/")
+    copy.name, copy.raw, copy.title, copy.builtin = newName, newName, newName, nil
+    cache[newName:lower()] = copy
+    O.rebuild(newName)
+    for _, game in ipairs(O.GAMES) do FILEMAN:FlushDirCache("/NoteSkins/" .. game .. "/") end
+    GAMESTATE:RefreshNoteSkinData()
+    return O.PREFIX .. newName
 end
 
 -- makes sure comp's own skin is installed (and up to date with this
@@ -544,7 +587,7 @@ function O.ensureBuiltin()
     local ver = THEMEINFO and THEMEINFO.Version or "?"
     if data and data.builtin == ver then return O.PREFIX .. name end
     local old = data
-    local skin = O.import(O.BUILTIN.path)
+    local skin = O.import(O.BUILTIN.path, true)
     data = O.load(name)
     if data then
         -- keep the player's edits when the pictures are refreshed
@@ -747,16 +790,24 @@ function O.part(name, data, keys, col, element, opts)
         end)
     end
 
+    local el = element:lower()
     if element == "Tap Note" then
         return notePic(L.note)
     elseif element:find("Head") then
         return notePic(L.head)
     elseif element:find("Body") then
         return Def.Sprite {Texture = L.body and L.body.path or BLANK}
-    elseif element:find("BottomCap") then
-        return Def.Sprite {Texture = L.tail and L.tail.path or BLANK}
-    elseif element:find("TopCap") or element:find("Tail") then
+    elseif el:find("bottomcap") or el:find("topcap") then
         return Def.Sprite {Texture = BLANK}
+    elseif el:find("tail") then
+        -- as in osu!: the tail picture sits centred on the end of the long
+        -- note, over the body; turned over when notes rise (osu!'s
+        -- NoteFlipWhenUpsideDown)
+        if L.tail == nil then return Def.Sprite {Texture = BLANK} end
+        return drawn(L.tail, function(self)
+            self:zoom(L.noteZoom)
+            if not down then self:zoomy(-L.noteZoom) end
+        end)
     elseif element == "Receptor" then
         local function keyPic(path, pressed)
             return sprite(path, function(self)
@@ -848,3 +899,22 @@ function P.setWidth(keys, w)
     playerConfig:set_dirty()
     playerConfig:save()
 end
+
+---------------------------------------------------------------------------
+-- skins made by an older comp get this version's noteskin files once
+
+local function migrate()
+    if CompOskStrip == nil then return end
+    local changed = false
+    for _, n in ipairs(NOTESKIN:GetNoteSkinNames()) do
+        local name = O.isOskNoteskin(n) and O.nameOfNoteskin(n)
+        local data = name and O.load(name)
+        if data and (data.version or 0) < O.DATA_VERSION then
+            O.rebuild(name)
+            changed = true
+        end
+    end
+    if changed then GAMESTATE:RefreshNoteSkinData() end
+end
+local ok, err = pcall(migrate)
+if not ok then Warn("comp skins: " .. tostring(err)) end

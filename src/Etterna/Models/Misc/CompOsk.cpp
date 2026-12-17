@@ -9,8 +9,9 @@
  *       osu!lazer's exports and osu! (stable)'s Skins folder
  *   CompOskPick() -> path or nil
  *       system file picker for a .osk/.zip or a skin folder's skin.ini
- *   CompOskUnpack(path) -> "/Save/comp_osk/<name>/", name | nil, error
- *       unzips a .osk (or copies a skin folder); pictures and .ini only,
+ *   CompOskUnpack(path, replace) -> "/Save/comp_osk/<name>/", name | nil, err
+ *       unzips a .osk (or copies a skin folder) into a new folder (or over
+ *       the old one with replace); pictures and .ini only,
  *       every name lower case, a single top folder stripped
  *   CompOskImage(src, dstNoExt, width) -> file name, w, h | nil
  *       copies a picture next to dstNoExt; width > 0 adds "(res WxH)" so
@@ -19,6 +20,8 @@
  *       stacks pictures into one 1xN sprite sheet (judgment images)
  *   CompOskStrip(src, dstNoExt, {colour, ...}, width) -> file, w, h, sw, sh
  *       a picture repainted once per colour (the skin editor's note colours)
+ *   CompOskCopyDir(srcGame, dstGame) -> true | nil
+ *       copies a skin folder ("Save as a new skin")
  *   CompOskRemove(gamePath) -> true | nil
  *       deletes a picture in a comp skin's img folder (old colour strips)
  *
@@ -401,8 +404,14 @@ LuaFunc_CompOskUnpack(lua_State* L)
 		lua_pushstring(L, "file not found");
 		return 2;
 	}
-	const auto name =
+	// replace: unpack over a folder of the same name (comp's own skin);
+	// otherwise a new folder, "name (2)" etc., so other skins stay intact
+	const bool replace = lua_toboolean(L, 2) != 0;
+	const auto base =
 	  SafeFolderName(Utf8(folder ? src.filename() : src.stem()));
+	auto name = base;
+	for (int n = 2; !replace && fs::exists(NativePath("/Save/comp_osk/" + name + "/"), ec) && n < 1000; ++n)
+		name = base + " (" + std::to_string(n) + ")";
 	const std::string gameDir = "/Save/comp_osk/" + name + "/";
 	const auto dst = NativePath(gameDir);
 	fs::remove_all(dst, ec);
@@ -649,6 +658,36 @@ LuaFunc_CompOskStrip(lua_State* L)
 	return 5;
 }
 
+/* CompOskCopyDir(srcGame, dstGame) -> true | nil
+ * copies a skin folder (raw pictures in /Save/comp_osk/ or a comp skin's
+ * folder in /NoteSkins/) to a new place under the same root */
+static int
+LuaFunc_CompOskCopyDir(lua_State* L)
+{
+	const std::string from = SArg(1), to = SArg(2);
+	auto ok = [](const std::string& p) {
+		const auto l = Lower(p);
+		return (l.rfind("/save/comp_osk/", 0) == 0 || l.rfind("/noteskins/", 0) == 0) &&
+			   l.find("..") == std::string::npos;
+	};
+	std::error_code ec;
+	const auto src = NativePath(from), dst = NativePath(to);
+	if (!ok(from) || !ok(to) || !fs::is_directory(src, ec)) {
+		lua_pushnil(L);
+		return 1;
+	}
+	fs::create_directories(dst, ec);
+	fs::copy(src, dst,
+			 fs::copy_options::recursive | fs::copy_options::overwrite_existing,
+			 ec);
+	FILEMAN->FlushDirCache(to);
+	if (ec)
+		lua_pushnil(L);
+	else
+		lua_pushboolean(L, 1);
+	return 1;
+}
+
 /* CompOskRemove(gamePath) -> true | nil
  * deletes one picture comp made inside a comp skin's img folder; nothing
  * else can be removed */
@@ -677,6 +716,7 @@ LuaFunc_Register_CompOsk(lua_State* L)
 {
 	lua_register(L, "CompOskStrip", LuaFunc_CompOskStrip);
 	lua_register(L, "CompOskRemove", LuaFunc_CompOskRemove);
+	lua_register(L, "CompOskCopyDir", LuaFunc_CompOskCopyDir);
 	lua_register(L, "CompOskFind", LuaFunc_CompOskFind);
 	lua_register(L, "CompOskPick", LuaFunc_CompOskPick);
 	lua_register(L, "CompOskUnpack", LuaFunc_CompOskUnpack);

@@ -33,8 +33,8 @@ local function data()
     return compConfig:get_data().Theme
 end
 
+-- the player's own theme (what the theme editor shows and changes)
 function T.hexes()
-    if COMP.accentOverride ~= nil then return {COMP.accentOverride} end
     local out = {}
     for h in tostring(data().Colors or ""):gmatch("#%x%x%x%x%x%x") do out[#out + 1] = h end
     if #out == 0 then out[1] = COMP.getAccentHex() end
@@ -42,14 +42,15 @@ function T.hexes()
 end
 
 function T.mode()
-    if COMP.accentOverride ~= nil then return "solid" end
     local m = data().Mode
     for _, x in ipairs(T.MODES) do if x == m then return m end end
     return "solid"
 end
 
 function T.speed() return data().Speed or 1 end
-function T.animated() return T.mode() == "flow" or T.mode() == "pulse" end
+function T.animated()
+    return COMP.accentOverride == nil and (T.mode() == "flow" or T.mode() == "pulse")
+end
 
 local cache = {key = nil, cols = nil}
 local function cols()
@@ -79,6 +80,7 @@ end
 
 -- the colour for a screen x position at the current time
 function T.colorFor(x, now)
+    if COMP.accentOverride ~= nil then return color(COMP.accentOverride) end
     local mode = T.mode()
     if mode == "solid" then return cols()[1] end
     local s = T.speed()
@@ -89,6 +91,9 @@ function T.colorFor(x, now)
 end
 
 local function save()
+    -- the player chose a theme: it now wins over a UI skin's accent
+    data().Chosen = true
+    COMP.accentOverride = COMP.skinAccent and COMP.skinAccent() or nil
     compConfig:set_dirty()
     compConfig:save()
     -- the first colour is the classic accent (Rebirth's panels, old screens)

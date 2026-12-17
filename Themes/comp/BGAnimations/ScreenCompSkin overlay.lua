@@ -143,6 +143,30 @@ local KINDS = {
         value = function(r) return O.snapColor(data(), r.i) or "The skin's own" end,
         set = function(r, hex) O.setSnapColor(name(), r.i, hex) end,
     },
+    saveas = {
+        value = function() return "Enter: name it" end,
+        activate = function()
+            if state.dirtyAt then O.rebuild(name()) state.dirtyAt = nil end
+            SCREENMAN:AddNewScreenToTop("ScreenTextEntry")
+            SCREENMAN:GetTopScreen():Load({
+                Question = "Name for the new skin (it is saved next to your other noteskins)",
+                MaxInputLength = 48,
+                InitialAnswer = name() .. " edit",
+                OnOK = function(answer)
+                    local skin, err = O.saveAs(name(), answer)
+                    if skin then
+                        useSkin(skin)
+                        SCREENMAN:SystemMessage("Saved as " .. skin)
+                    else
+                        SCREENMAN:SystemMessage("Not saved: " .. tostring(err))
+                    end
+                    MESSAGEMAN:Broadcast("CompOskChanged")
+                end,
+                Validate = function() return true, "" end,
+                OnCancel = function() end,
+            })
+        end,
+    },
     reset = {
         value = function() return "" end,
         activate = function()
@@ -169,16 +193,16 @@ local BASE_ROWS = {
 local function visibleRows()
     local out = {}
     for _, r in ipairs(BASE_ROWS) do out[#out + 1] = r end
-    local mode = O.colorMode(data())
-    if mode == "lane" then
-        for i = 1, state.keys do out[#out + 1] = {kind = "lane", i = i, label = "Lane " .. i} end
-    elseif mode == "snap" then
+    if O.colorMode(data()) == "snap" then
         for i, s in ipairs(O.SNAPS) do out[#out + 1] = {kind = "snap", i = i, label = s .. " notes"} end
+    else
+        for i = 1, state.keys do out[#out + 1] = {kind = "lane", i = i, label = "Lane " .. i} end
     end
-    if mode ~= "original" then out[#out + 1] = {kind = "reset", label = "Reset colours"} end
+    out[#out + 1] = {kind = "reset", label = "Reset colours"}
+    out[#out + 1] = {kind = "saveas", label = "Save as a new skin"}
     return out
 end
-local MAX_ROWS = #BASE_ROWS + math.max(MAX_KEYS, #O.SNAPS) + 1
+local MAX_ROWS = #BASE_ROWS + math.max(MAX_KEYS, #O.SNAPS) + 2
 
 local function isColor(r) return r.kind == "lane" or r.kind == "snap" end
 
@@ -312,7 +336,7 @@ local pickH = box + px(300)
 t[#t + 1] = U.panel(rx, pickY, rw, pickH, "Colour")
 t[#t + 1] = U.text {
     name = "PickHint", x = rx + px(24), y = pickY + px(80), zoom = z(17), color = U.DIM,
-    text = "Set Note colours to By lane or By snap, then choose a lane or snap to edit its colour.",
+    text = "Choose a lane (or, with Note colours By snap, a snap) to paint it. Lanes you leave alone keep the skin's own colours; painting keeps the skin's shading.",
     init = function(self) self:wrapwidthpixels((rw - px(48)) / z(17)) end,
 } .. {
     RefreshCommand = function(self) self:visible(editedRow() == nil) end,

@@ -34,8 +34,16 @@ function COMP.activeSkin()
     return COMP.SKINS[COMP.activeSkinName()]
 end
 
+-- the skin's accent (Christmas: white) only stands in for the theme until
+-- the player picks a theme of their own; after that their theme wins
+function COMP.skinAccent()
+    local theme = compConfig:get_data().Theme or {}
+    if theme.Chosen then return nil end
+    return COMP.activeSkin().accent
+end
+
 local function applySkin()
-    COMP.accentOverride = COMP.activeSkin().accent
+    COMP.accentOverride = COMP.skinAccent()
     MESSAGEMAN:Broadcast("ColorConfigUpdated")
     MESSAGEMAN:Broadcast("CompSkinChanged")
 end
@@ -56,7 +64,7 @@ function COMP.setSnowInGameplay(on) setConfig("SnowInGameplay", on and true or f
 function COMP.setChristmasInDecember(on) setConfig("ChristmasInDecember", on and true or false) end
 
 -- set the accent override now, before any actor asks for colours
-COMP.accentOverride = COMP.activeSkin().accent
+COMP.accentOverride = COMP.skinAccent()
 
 ---------------------------------------------------------------------------
 -- snow
