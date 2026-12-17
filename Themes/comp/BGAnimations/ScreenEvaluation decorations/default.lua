@@ -24,8 +24,25 @@ local hs = SCOREMAN:GetMostRecentScore()
 local rate = hs and hs:GetMusicRate() or getCurRateValue()
 local wife = pss:GetWifeScore()
 
-local header, headerH = U.header("Results", "Enter continue   ·   Esc back")
-local t = Def.ActorFrame {Name = "CompResults"}
+local header, headerH = U.header("Results", "Left/Right judge or OD   ·   Up/Down accuracy system   ·   Enter continue   ·   Esc back")
+local ACC = COMP.accuracy
+local accPlay = ACC.playData(hs, pss)
+local t = Def.ActorFrame {
+    Name = "CompResults",
+    BeginCommand = function(self)
+        SCREENMAN:GetTopScreen():AddInputCallback(function(event)
+            if event.type == "InputEventType_Release" then return end
+            local b = event.button
+            if b == "MenuLeft" or b == "Left" then ACC.step(0, -1)
+            elseif b == "MenuRight" or b == "Right" then ACC.step(0, 1)
+            elseif b == "MenuUp" or b == "Up" then ACC.step(-1, 0)
+            elseif b == "MenuDown" or b == "Down" then ACC.step(1, 0)
+            else return end
+            self:playcommand("Accuracy")
+        end)
+        self:playcommand("Accuracy")
+    end,
+}
 t[#t + 1] = U.rect(0, 0, W, H, U.alpha(U.BASE, 0.82))
 t[#t + 1] = header
 
@@ -42,10 +59,66 @@ t[#t + 1] = U.panel(pad, y1, leftW, h1, "Score")
 local grade = pss:GetWifeGrade()
 t[#t + 1] = U.text {x = pad + px(24), y = y1 + px(112), zoom = z(84), large = true, color = "accent",
     text = getGradeStrings and getGradeStrings(grade) or ""}
-t[#t + 1] = U.text {x = pad + leftW - px(24), y = y1 + px(108), zoom = z(56), large = true, color = U.TEXT, align = 1, maxwidth = leftW * 0.62,
-    text = string.format("%.2f%%", math.floor(wife * 10000) / 100)}
-t[#t + 1] = U.text {x = pad + leftW - px(24), y = y1 + px(168), zoom = z(15), color = U.DIM, align = 1,
-    text = string.format("Wife3 · J%d", GetTimingDifficulty and GetTimingDifficulty() or 4)}
+-- the score in the picked accuracy system (Left/Right, Up/Down, or click)
+local function pct(v) return string.format("%.2f%%", math.floor(v * 100) / 100) end
+t[#t + 1] = U.text {name = "AccValue", x = pad + leftW - px(24), y = y1 + px(108), zoom = z(56), large = true, color = U.TEXT, align = 1, maxwidth = leftW * 0.62,
+    text = pct(wife * 100)} .. {
+    AccuracyCommand = function(self)
+        local m, s = ACC.current()
+        -- the play's own judge: the score as the game saved it
+        if m.name == "Wife3" and s == (GetTimingDifficulty and GetTimingDifficulty() or 4) and wife > 0 then
+            self:settext(pct(wife * 100))
+        else
+            self:settext(pct(ACC.compute(accPlay, m, s)))
+        end
+    end,
+}
+t[#t + 1] = UIElements.TextButton(1, 1, "Common Normal") .. {
+    InitCommand = function(self)
+        self:xy(pad + leftW - px(24), y1 + px(160))
+        self:GetChild("Text"):halign(1):zoom(z(15)):diffuse(U.DIM)
+        self:GetChild("BG"):halign(1):diffusealpha(0)
+    end,
+    AccuracyCommand = function(self)
+        local m, s = ACC.current()
+        local txt = self:GetChild("Text")
+        txt:settext(string.format("%s · %s   ‹ ›", m.name, m.label(s)))
+        self:GetChild("BG"):zoomto(txt:GetZoomedWidth() + px(12), px(26))
+    end,
+    ClickCommand = function(self, p)
+        if p.update ~= "OnMouseDown" then return end
+        ACC.step(p.event == "DeviceButton_right mouse button" and -1 or 1, 0)
+        self:GetParent():playcommand("Accuracy")
+    end,
+}
+-- every judge / OD of the picked system at a glance; the picked one lit
+local accRow = Def.ActorFrame {
+    InitCommand = function(self) self:xy(pad + px(24), y1 + px(192)) end,
+    AccuracyCommand = function(self)
+        local m, s = ACC.current()
+        local parts = {}
+        local step = #m.settings > 6 and 2 or 1
+        for i = 1, #m.settings, step do
+            local v = m.settings[i]
+            parts[#parts + 1] = {v, string.format("%s %.2f", m.label(v), ACC.compute(accPlay, m, v))}
+        end
+        local x = 0
+        local maxW = leftW - px(48)
+        for i = 1, 11 do
+            local cell = self:GetChild("C" .. i)
+            local p = parts[i]
+            cell:visible(p ~= nil)
+            if p then
+                cell:settext(p[2]):x(x):diffuse(p[1] == s and U.accent() or U.FAINT)
+                x = x + cell:GetZoomedWidth() + px(14)
+            end
+        end
+        -- squeeze to the panel if the row is wider
+        self:zoomx(x > maxW and maxW / x or 1)
+    end,
+}
+for i = 1, 11 do accRow[#accRow + 1] = U.text {name = "C" .. i, x = 0, y = 0, zoom = z(12), color = U.FAINT} end
+t[#t + 1] = accRow
 
 local msd = steps and steps:GetMSD(rate, 1) or 0
 local ssr = hs and hs:GetSkillsetSSR("Overall") or 0
@@ -62,7 +135,7 @@ for i, f in ipairs(facts) do
 end
 local note = COMP.rates.note(rate)
 local status = (pss:GetFailed() and "Failed") or note or (hs and not hs:GetEtternaValid() and "Unranked score") or "Ranked score"
-t[#t + 1] = U.text {x = pad + px(24), y = y1 + px(210), zoom = z(16), color = (status == "Ranked score") and U.GOOD or U.BAD, text = status}
+t[#t + 1] = U.text {x = pad + px(24), y = y1 + px(226), zoom = z(16), color = (status == "Ranked score") and U.GOOD or U.BAD, text = status}
 
 ---------------------------------------------------------------- judgments
 local y2 = y1 + h1 + gap

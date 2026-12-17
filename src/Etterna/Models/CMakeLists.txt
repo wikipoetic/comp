@@ -141,6 +141,7 @@ list(APPEND REST_SRC
 	"Misc/CompLiveMSD.cpp"
 	"Misc/CompNative.cpp"
 	"Misc/CompNative.h"
+	"Misc/CompOsk.cpp"
 	"Misc/CompOnline.cpp"
 	"Misc/CompStats.cpp"
 	"Misc/CompStats.h"

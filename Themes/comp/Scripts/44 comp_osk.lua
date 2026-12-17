@@ -1,0 +1,850 @@
+-- comp: osu! skins (.osk) as comp skins.
+--
+-- Importing a skin:
+--   1. CompOskUnpack (C++) unzips the .osk, or copies an osu! skin folder,
+--      into Save/comp_osk/<name>/ (pictures and skin.ini, names lower case).
+--   2. skin.ini is read here: the [Mania] section for each key count gives
+--      the pictures per column (notes, long note head/body/tail, keys),
+--      the hit position and column widths; osu!'s default file names fill
+--      the gaps.
+--   3. Every picture is copied into NoteSkins/<game>/osu! <name>/img/ with
+--      "(res 64xH)" in its name, so the game draws it one column (64 units)
+--      wide, as osu! does. The hit judgements become a 1x6 judgment sheet in
+--      Assets/Judgments.
+--   4. A tiny NoteSkin.lua calls O.noteskin(), which builds each part of
+--      the noteskin from comp-skin.json. The skin editor changes that file;
+--      the next play (and the editor's preview) uses the new look at once.
+--   5. O.rebuild() paints the note colours: every note picture becomes a
+--      strip of 8 copies, one per snap (4th .. 64th+), each repainted in its
+--      colour (or left as it is). The engine picks the copy for each note
+--      (metrics: NoteColorTextureCoordSpacingY = 1/8), so "by lane" and "by
+--      snap" colours are the same mechanism with different strips.
+--
+-- comp's own skin (Themes/comp/Skins/Default) is made the same way, so the
+-- editor always has a skin to work on.
+--
+-- Key counts: 4K/6K/8K in dance, 7K in kb7. 8K (dance double) uses the 4K
+-- look on both pads.
+
+COMP.osk = {}
+local O = COMP.osk
+
+O.PREFIX = "comp "
+O.UNIT = 64 -- one column in noteskin units
+O.RAW_DIR = "/Save/comp_osk/"
+O.KEYMODES = {4, 6, 7}
+O.GAME_OF_KEYS = {[4] = "dance", [6] = "dance", [7] = "kb7"}
+O.GAMES = {"dance", "kb7"}
+O.JUDGES = {"hit300g", "hit300", "hit200", "hit100", "hit50", "hit0"}
+O.BUILTIN = {name = "Default", path = "/Themes/comp/Skins/Default"}
+
+-- note colour copies, in the engine's order (NoteType); 64th and finer
+-- share the last
+O.SNAPS = {"4th", "8th", "12th", "16th", "24th", "32nd", "48th", "64th+"}
+O.SNAP_COLORS = {"#FF4A4A", "#4A7DFF", "#B45CFF", "#FFE04A", "#FF6FD8", "#FF9F40", "#4AE3FF", "#6BFF7A"}
+O.COLOR_MODES = {"original", "lane", "snap"}
+O.COLOR_MODE_NAMES = {original = "The skin's own", lane = "By lane", snap = "By snap"}
+
+local BUTTON_COLUMNS = {
+    [4] = {Left = 1, Down = 2, Up = 3, Right = 4},
+    [6] = {Left = 1, UpLeft = 2, Down = 3, Up = 4, UpRight = 5, Right = 6},
+}
+
+-- the parts of a column a player can change, in editor order
+O.ROLES = {
+    {key = "note", label = "Note", width = true},
+    {key = "head", label = "Long note head", width = true},
+    {key = "body", label = "Long note body", width = true},
+    {key = "tail", label = "Long note tail", width = true},
+    {key = "key", label = "Key", width = true},
+    {key = "keyDown", label = "Key (pressed)", width = true},
+    {key = "hint", label = "Hit line", width = true},
+}
+
+-- what the editor can tune for a whole skin; defaults
+O.PARAMS = {
+    noteScale = 1,
+    keyScale = 1,
+    keyOffset = 0,
+    showKeys = true,
+    receptorFeedback = true, -- pressed look while a key is held
+    colorMode = "original", -- see O.COLOR_MODES
+    anchor = "osu", -- "osu": notes land with their edge on the line; "center"
+    explosions = true,
+    explosionScale = 1,
+    laneAlpha = 0,
+    laneColor = "#000000",
+    hitPosition = false, -- false: skin.ini's
+    skinJudgments = true,
+}
+
+---------------------------------------------------------------------------
+-- small helpers
+
+local function trim(s) return (s:gsub("^%s+", ""):gsub("%s+$", "")) end
+
+local function dirOf(name) return "/NoteSkins/dance/" .. O.PREFIX .. name .. "/" end
+local function dataPath(name) return dirOf(name) .. "comp-skin.json" end
+
+function O.isOskNoteskin(skin)
+    return type(skin) == "string" and skin:sub(1, #O.PREFIX):lower() == O.PREFIX:lower()
+end
+
+-- the skin's name as it was imported (the engine lists noteskins in lower
+-- case; file names don't care, the cache and the screen do)
+function O.nameOfNoteskin(skin)
+    if not O.isOskNoteskin(skin) then return nil end
+    local n = skin:sub(#O.PREFIX + 1)
+    local d = O.load(n)
+    return d and d.name or n
+end
+
+function O.sameSkin(a, b)
+    return a ~= nil and b ~= nil and a:lower() == b:lower()
+end
+
+-- every file under dir, as lower-case relative paths -> true
+local function walk(dir, prefix, out, depth)
+    FILEMAN:FlushDirCache(dir)
+    for _, n in ipairs(FILEMAN:GetDirListing(dir, false, false)) do
+        out[(prefix .. n):lower()] = true
+    end
+    if depth < 4 then
+        for _, d in ipairs(FILEMAN:GetDirListing(dir, true, false)) do
+            walk(dir .. d .. "/", prefix .. d .. "/", out, depth + 1)
+        end
+    end
+    return out
+end
+
+-- skin.ini -> list of sections {name, values (lower-case keys)}
+local function parseIni(text)
+    local sections = {}
+    local cur
+    text = (text or ""):gsub("^\239\187\191", "")
+    for line in (text .. "\n"):gmatch("([^\n]*)\n") do
+        line = trim(line:gsub("\r$", ""):gsub("^%s*//.*$", ""))
+        local sec = line:match("^%[(.-)%]$")
+        if sec then
+            cur = {name = trim(sec):lower(), values = {}}
+            sections[#sections + 1] = cur
+        elseif cur and line ~= "" then
+            local k, v = line:match("^([^:]+):(.*)$")
+            if k then cur.values[trim(k):lower()] = trim(v:gsub("%s//.*$", "")) end
+        end
+    end
+    return sections
+end
+
+-- osu!'s default note picture per column: "1"/"2" from the outside in,
+-- "S" in the middle of odd key counts (4K: 1 2 2 1, 7K: 1 2 1 S 1 2 1)
+local function defaultSuffix(col, keys)
+    if keys % 2 == 1 and col == (keys + 1) / 2 then return "S" end
+    local fromOutside = math.min(col, keys + 1 - col)
+    return fromOutside % 2 == 1 and "1" or "2"
+end
+
+local function numbers(s)
+    local out = {}
+    for n in tostring(s or ""):gmatch("[%d%.]+") do out[#out + 1] = tonumber(n) end
+    return out
+end
+
+local cache = {} -- lower-case name -> comp-skin.json data (false: none)
+
+---------------------------------------------------------------------------
+-- import
+
+-- find a picture the way osu! does: @2x first, then animation frame 0
+local function resolver(files)
+    return function(name)
+        if name == nil or name == "" then return nil end
+        name = name:gsub("\\", "/"):gsub("^/+", ""):lower():gsub("%.png$", ""):gsub("%.jpe?g$", "")
+        for _, ext in ipairs({".png", ".jpg", ".jpeg"}) do
+            for _, cand in ipairs({name .. "@2x" .. ext, name .. ext, name .. "-0@2x" .. ext, name .. "-0" .. ext}) do
+                if files[cand] then return cand, cand:find("@2x", 1, true) ~= nil end
+            end
+        end
+        return nil
+    end
+end
+
+-- turns the pictures a skin uses into game-ready copies, each once
+local function converter(rawDir, outDir)
+    local done = {}
+    return function(rel, width)
+        if rel == nil then return nil end
+        local id = rel .. "|" .. width
+        if done[id] == nil then
+            local base = outDir .. "img/" .. rel:gsub("%.[^%.]+$", ""):gsub("[/@]", "_")
+            local file, w, h = CompOskImage(rawDir .. rel, base, width)
+            done[id] = file and {src = rel, file = "img/" .. file, w = w, h = h,
+                x2 = rel:find("@2x", 1, true) ~= nil} or false
+        end
+        return done[id] or nil
+    end
+end
+
+local function maniaSection(sections, keys)
+    for _, s in ipairs(sections) do
+        if s.name == "mania" and tonumber(s.values.keys) == keys then return s.values end
+    end
+    return {}
+end
+
+local function buildKeymode(sections, keys, find, convert)
+    local m = maniaSection(sections, keys)
+    local widths = numbers(m.columnwidth)
+    local km = {
+        hitPosition = tonumber(m.hitposition) or 402,
+        columnWidth = {},
+        columns = {},
+        lightN = convert(find(m.lightingn) or find("lightingN"), 0),
+        lightL = convert(find(m.lightingl) or find("lightingL"), 0),
+        lightScale = numbers(m.lightingnwidth)[1],
+    }
+    local hint = find(m.stagehint) or find("mania-stage-hint")
+    for c = 1, keys do
+        local i = c - 1
+        local sfx = defaultSuffix(c, keys)
+        km.columnWidth[c] = widths[c] or widths[1] or 30
+        local note = find(m["noteimage" .. i]) or find("mania-note" .. sfx)
+        local col = {
+            note = convert(note, O.UNIT),
+            head = convert(find(m["noteimage" .. i .. "h"]) or find("mania-note" .. sfx .. "H") or note, O.UNIT),
+            body = convert(find(m["noteimage" .. i .. "l"]) or find("mania-note" .. sfx .. "L"), O.UNIT),
+            tail = convert(find(m["noteimage" .. i .. "t"]) or find("mania-note" .. sfx .. "T"), O.UNIT),
+            key = convert(find(m["keyimage" .. i]) or find("mania-key" .. sfx), O.UNIT),
+            keyDown = convert(find(m["keyimage" .. i .. "d"]) or find("mania-key" .. sfx .. "D"), O.UNIT),
+            hint = convert(hint, O.UNIT),
+        }
+        km.columns[c] = col
+    end
+    return km, m
+end
+
+local NOTESKIN_LUA = [[
+-- made by comp from an osu! skin; comp's theme builds the look
+-- (Themes/comp/Scripts/44 comp_osk.lua) from comp-skin.json
+local ret = ... or {}
+if COMP and COMP.osk and COMP.osk.noteskin then
+    return COMP.osk.noteskin(%q, ret)
+end
+return ret
+]]
+
+local METRICS = [[
+[Global]
+FallbackNoteSkin=default
+
+[NoteDisplay]
+TapNoteAnimationIsVivid=0
+DrawHoldHeadForTapsOnSameRow=1
+StartDrawingHoldBodyOffsetFromHead=0
+StopDrawingHoldBodyOffsetFromTail=0
+HoldLetGoGrayPercent=.25
+HoldHeadIsAboveWavyParts=1
+HoldTailIsAboveWavyParts=1
+ReverseDrawOrder=1101
+FlipHeadAndTailWhenReverse=0
+FlipHoldBodyWhenReverse=0
+TapNoteAdditionTextureCoordOffsetX=0
+TapNoteAdditionTextureCoordOffsetY=0
+TapNoteNoteColorTextureCoordSpacingX=0
+TapNoteNoteColorTextureCoordSpacingY=0.125
+TapNoteNoteColorCount=8
+TapNoteNoteColorType=Denominator
+TapFakeNoteColorTextureCoordSpacingX=0
+TapFakeNoteColorTextureCoordSpacingY=0.125
+TapFakeNoteColorCount=8
+TapFakeNoteColorType=Denominator
+HoldHeadNoteColorTextureCoordSpacingX=0
+HoldHeadNoteColorTextureCoordSpacingY=0.125
+HoldHeadNoteColorCount=8
+HoldHeadNoteColorType=Denominator
+]]
+
+local function writeNoteskinFiles(name)
+    for _, game in ipairs(O.GAMES) do
+        local dir = "/NoteSkins/" .. game .. "/" .. O.PREFIX .. name .. "/"
+        COMP.writeFile(dir .. "NoteSkin.lua", NOTESKIN_LUA:format(name))
+        COMP.writeFile(dir .. "metrics.ini", METRICS)
+    end
+end
+
+-- import a .osk / skin folder at path (a path on disk).
+-- Returns the noteskin name ("osu! <name>") or nil, error.
+function O.import(path)
+    if CompOskUnpack == nil then return nil, "this build of comp can't read osu! skins" end
+    local rawDir, name = CompOskUnpack(path)
+    if rawDir == nil then return nil, name end
+    local files = walk(rawDir, "", {}, 0)
+    local find = resolver(files)
+    local iniName
+    for f in pairs(files) do if f == "skin.ini" then iniName = f end end
+    local sections = parseIni(iniName and COMP.readFile(rawDir .. iniName) or "")
+    local general = {}
+    for _, s in ipairs(sections) do if s.name == "general" then general = s.values break end end
+
+    -- the noteskin is named after the skin (skin.ini's Name), not its file
+    local title = general.name ~= nil and general.name ~= "" and general.name or name
+    local rawName = name
+    name = COMP.safeName(title)
+    if name == "" then name = rawName end
+    local outDir = dirOf(name)
+    local convert = converter(rawDir, outDir)
+    local data = {
+        format = "comp-osk", version = 2,
+        name = name,
+        raw = rawName,
+        title = title,
+        author = general.author or "",
+        keys = {},
+        params = {},
+    }
+    local judgeSrc
+    for _, k in ipairs(O.KEYMODES) do
+        local km, m = buildKeymode(sections, k, find, convert)
+        data.keys[tostring(k)] = km
+        if k == 4 then
+            judgeSrc = {}
+            for i, j in ipairs(O.JUDGES) do
+                judgeSrc[i] = find(m[j]) or find("mania-" .. j)
+            end
+        end
+    end
+
+    -- the hit judgements as a judgment sheet
+    if judgeSrc and judgeSrc[1] or (judgeSrc and judgeSrc[2]) then
+        local x2 = (judgeSrc[2] or judgeSrc[1]):find("@2x", 1, true) ~= nil
+        local paths = {}
+        for i = 1, #O.JUDGES do paths[i] = judgeSrc[i] and (rawDir .. judgeSrc[i]) or "" end
+        local file = "Assets/Judgments/" .. O.PREFIX .. name .. " 1x6" .. (x2 and " (doubleres)" or "") .. ".png"
+        if CompOskSheet("/" .. file, paths) then data.judgment = file end
+    end
+
+    -- a skin's own settings (skin.ini [comp] section; comp's skin uses it)
+    for _, s in ipairs(sections) do
+        if s.name == "comp" then
+            if s.values.colormode then data.params.colorMode = s.values.colormode end
+        end
+    end
+    cache[name:lower()] = data
+    O.rebuild(name)
+    for _, game in ipairs(O.GAMES) do FILEMAN:FlushDirCache("/NoteSkins/" .. game .. "/") end
+    GAMESTATE:RefreshNoteSkinData()
+    return O.PREFIX .. name
+end
+
+---------------------------------------------------------------------------
+-- data
+
+function O.load(name)
+    local key = name:lower()
+    if cache[key] == nil then
+        local text = COMP.readFile(dataPath(name))
+        local data = text and COMP.jsonDecode(text)
+        cache[key] = type(data) == "table" and data or false
+    end
+    return cache[key] or nil
+end
+
+function O.save(name, data)
+    cache[name:lower()] = data
+    COMP.writeFile(dataPath(name), COMP.jsonEncode(data))
+    MESSAGEMAN:Broadcast("CompOskChanged", {name = name})
+end
+
+function O.param(data, key)
+    local v = data and data.params and data.params[key]
+    if v == nil then return O.PARAMS[key] end
+    return v
+end
+
+function O.setParam(name, key, value)
+    local data = O.load(name)
+    if not data then return end
+    data.params = data.params or {}
+    data.params[key] = value
+    O.save(name, data)
+end
+
+function O.keymode(data, keys)
+    return data and data.keys and (data.keys[tostring(keys)] or data.keys["4"])
+end
+
+-- the osu! skins comp has made into noteskins
+function O.installed()
+    local out = {}
+    for _, n in ipairs(NOTESKIN:GetNoteSkinNames()) do
+        if O.isOskNoteskin(n) then out[#out + 1] = O.PREFIX .. O.nameOfNoteskin(n) end
+    end
+    table.sort(out, function(a, b) return a:lower() < b:lower() end)
+    return out
+end
+
+-- pictures in a skin's raw files, for the editor's picture choices
+local function rawDirOf(name)
+    local data = O.load(name)
+    return O.RAW_DIR .. ((data and data.raw) or name) .. "/"
+end
+
+function O.rawImages(name)
+    local out = {}
+    for f in pairs(walk(rawDirOf(name), "", {}, 0)) do
+        if f:match("%.png$") or f:match("%.jpe?g$") then out[#out + 1] = f end
+    end
+    table.sort(out)
+    return out
+end
+
+-- use another raw picture for one part of a column
+function O.setImage(name, keys, col, role, rel)
+    local data = O.load(name)
+    local km = O.keymode(data, keys)
+    if not km or not km.columns[col] then return end
+    if rel == nil then
+        km.columns[col][role] = nil
+    else
+        local convert = converter(rawDirOf(name), dirOf(name))
+        km.columns[col][role] = convert(rel, O.UNIT)
+    end
+    O.save(name, data)
+end
+
+-- note colours ------------------------------------------------------------
+
+function O.colorMode(data) return O.param(data, "colorMode") end
+
+function O.snapColor(data, i)
+    local list = data and data.params and data.params.snapColors
+    local v = list and list[i]
+    if v == nil then return O.SNAP_COLORS[i] end
+    return v ~= "" and v or nil
+end
+
+function O.laneColor(data, keys, col)
+    local km = O.keymode(data, keys)
+    local c = km and km.columns[col]
+    return c and c.color or nil
+end
+
+-- the 8 colours (one per snap) a column's notes are painted in; "" keeps
+-- the picture as it is
+local function noteColors(data, km, col)
+    local mode, out = O.colorMode(data), {}
+    for i = 1, #O.SNAPS do
+        if mode == "snap" then out[i] = O.snapColor(data, i) or ""
+        elseif mode == "lane" then out[i] = km.columns[col].color or ""
+        else out[i] = "" end
+    end
+    return out
+end
+
+-- long note bodies follow the lane colour (they have no snap)
+local function bodyColor(data, km, col)
+    return O.colorMode(data) == "lane" and km.columns[col].color or ""
+end
+
+function O.setColorMode(name, mode)
+    if O.COLOR_MODE_NAMES[mode] == nil then return end
+    O.setParam(name, "colorMode", mode)
+end
+
+-- hex nil: the skin's own colour
+function O.setLaneColor(name, keys, col, hex)
+    local data = O.load(name)
+    local km = O.keymode(data, keys)
+    if not km or not km.columns[col] then return end
+    km.columns[col].color = hex
+    O.save(name, data)
+end
+
+-- hex nil: the default snap colour; "" the skin's own
+function O.setSnapColor(name, i, hex)
+    local data = O.load(name)
+    if not data then return end
+    data.params = data.params or {}
+    local list = data.params.snapColors or {}
+    for k = 1, #O.SNAPS do if list[k] == nil then list[k] = O.SNAP_COLORS[k] end end
+    list[i] = hex or O.SNAP_COLORS[i]
+    data.params.snapColors = list
+    O.save(name, data)
+end
+
+function O.resetColors(name)
+    local data = O.load(name)
+    if not data then return end
+    if data.params then data.params.snapColors = nil end
+    for _, km in pairs(data.keys or {}) do
+        for _, c in ipairs(km.columns or {}) do c.color = nil end
+    end
+    O.save(name, data)
+end
+
+-- small stable hash for file names (djb2)
+local function hash(s)
+    local h = 5381
+    for i = 1, #s do h = (h * 33 + s:byte(i)) % 4294967296 end
+    return string.format("%08x", h)
+end
+
+-- makes (or reuses) the strip of pic painted in colors; returns its record
+local function strip(name, data, pic, colors, width)
+    if pic == nil then return nil end
+    local key = pic.src .. "|" .. width .. "|" .. table.concat(colors, ",")
+    local id = hash(key)
+    data.strips = data.strips or {}
+    local rec = data.strips[id]
+    if rec and FILEMAN:DoesFileExist(dirOf(name) .. rec.file) then return rec end
+    local file, w, h, sw, sh = CompOskStrip(rawDirOf(name) .. pic.src, dirOf(name) .. "img/strip_" .. id, colors, width)
+    if not file then return nil end
+    rec = {file = "img/" .. file, w = w, h = h, sw = sw, sh = sh, n = #colors}
+    data.strips[id] = rec
+    return rec
+end
+
+-- paints every column's notes in the chosen colours, writes the noteskin's
+-- files and removes strips nothing uses any more
+function O.rebuild(name)
+    local data = O.load(name)
+    if not data or CompOskStrip == nil then return end
+    writeNoteskinFiles(name)
+    local used = {}
+    for _, km in pairs(data.keys or {}) do
+        for col, c in ipairs(km.columns or {}) do
+            local colors = noteColors(data, km, col)
+            local body = {bodyColor(data, km, col)}
+            c.strips = {
+                note = strip(name, data, c.note, colors, 0),
+                head = strip(name, data, c.head or c.note, colors, 0),
+                body = body[1] ~= "" and strip(name, data, c.body, body, O.UNIT) or nil,
+                tail = body[1] ~= "" and strip(name, data, c.tail, body, O.UNIT) or nil,
+            }
+            for _, r in pairs(c.strips) do used[r.file] = true end
+        end
+    end
+    local imgDir = dirOf(name) .. "img/"
+    FILEMAN:FlushDirCache(imgDir)
+    for _, f in ipairs(FILEMAN:GetDirListing(imgDir, false, false)) do
+        if f:sub(1, 6) == "strip_" and not used["img/" .. f] then CompOskRemove(imgDir .. f) end
+    end
+    for id, r in pairs(data.strips or {}) do
+        if not used[r.file] then data.strips[id] = nil end
+    end
+    data.version = 2
+    O.save(name, data)
+end
+
+-- makes sure comp's own skin is installed (and up to date with this
+-- version's pictures)
+function O.ensureBuiltin()
+    local name = O.BUILTIN.name
+    local data = O.load(name)
+    local ver = THEMEINFO and THEMEINFO.Version or "?"
+    if data and data.builtin == ver then return O.PREFIX .. name end
+    local old = data
+    local skin = O.import(O.BUILTIN.path)
+    data = O.load(name)
+    if data then
+        -- keep the player's edits when the pictures are refreshed
+        if old then
+            data.params = old.params or data.params
+            for k, km in pairs(old.keys or {}) do
+                local nk = data.keys[k]
+                for c, oc in ipairs(km.columns or {}) do
+                    if nk and nk.columns[c] then nk.columns[c].color = oc.color end
+                end
+            end
+        end
+        data.builtin = ver
+        cache[name:lower()] = data
+        O.rebuild(name)
+    end
+    return skin
+end
+
+---------------------------------------------------------------------------
+-- applying a skin
+
+local LEVELS = {"ModsLevel_Preferred", "ModsLevel_Stage", "ModsLevel_Song", "ModsLevel_Current"}
+
+function O.setNoteskin(skin)
+    local ps = GAMESTATE:GetPlayerState()
+    for _, lv in ipairs(LEVELS) do
+        local po = ps:GetPlayerOptions(lv)
+        po:NoteSkin(skin)
+    end
+    MESSAGEMAN:Broadcast("UpdateVisibleSkin", {name = skin})
+    MESSAGEMAN:Broadcast("CompSkinEdited")
+end
+
+function O.currentNoteskin()
+    return GAMESTATE:GetPlayerState():GetPlayerOptions("ModsLevel_Preferred"):NoteSkin()
+end
+
+-- the judgment picture for this profile
+function O.setJudgment(file)
+    local profile = PROFILEMAN:GetProfile(PLAYER_1)
+    if profile == nil or setAssetsByType == nil then return end
+    setAssetsByType("judgment", profile:GetGUID(), file)
+end
+
+-- make an imported skin the one in use (noteskin and, if it has them and
+-- the player wants them, its judgements)
+function O.apply(skin)
+    O.setNoteskin(skin)
+    local data = O.load(O.nameOfNoteskin(skin) or "")
+    if data and data.judgment and O.param(data, "skinJudgments") then
+        O.setJudgment(data.judgment)
+    end
+end
+
+---------------------------------------------------------------------------
+-- building the noteskin
+
+local BLANK = "/NoteSkins/common/common/_blank.png"
+
+local function isReverse()
+    local ok, r = pcall(function()
+        return GAMESTATE:GetPlayerState():GetCurrentPlayerOptions():UsingReverse()
+    end)
+    return ok and r or false
+end
+
+local function stylesKeys()
+    local style = GAMESTATE:GetCurrentStyle()
+    return style and style:ColumnsPerPlayer() or 4
+end
+
+-- column and key count of a noteskin button
+local function columnOf(button)
+    local n = tonumber(tostring(button):match("^Key(%d+)$"))
+    if n then return n, 7 end
+    local keys = stylesKeys()
+    local map = BUTTON_COLUMNS[keys] or BUTTON_COLUMNS[4]
+    local c = map[button]
+    if c and keys == 6 then return c, 6 end
+    return c, 4
+end
+
+function O.pathOf(name, pic)
+    return pic and (dirOf(name) .. pic.file) or nil
+end
+local pathOf = O.pathOf
+
+local function sprite(path, init)
+    return Def.Sprite {
+        Texture = path or BLANK,
+        InitCommand = init,
+    }
+end
+
+-- osu! units -> noteskin units for a column
+local function unitScale(km, col)
+    return O.UNIT / ((km.columnWidth and km.columnWidth[col]) or 30)
+end
+
+function O.hitPosition(data, km)
+    local hp = O.param(data, "hitPosition")
+    return type(hp) == "number" and hp or km.hitPosition or 402
+end
+
+-- how to draw a picture: a plain one, or a colour strip (rect: the first
+-- copy; the engine moves to the others by snap)
+local function drawable(name, pic, rec)
+    if rec then
+        local d = {path = dirOf(name) .. rec.file}
+        if rec.n > 1 then
+            d.rect = {0, 0, rec.w / rec.sw, rec.h / rec.sh}
+            d.step = 1 / rec.n
+            d.size = {O.UNIT, O.UNIT * rec.h / rec.w}
+        end
+        return d
+    end
+    return pic and {path = pathOf(name, pic)} or nil
+end
+
+-- shows drawable d on a sprite; frame (0-based) picks a colour copy, for
+-- previews (in play the engine does it)
+function O.showOn(self, d, frame)
+    if d == nil then self:visible(false) return end
+    self:visible(true):Load(d.path)
+    if d.rect then
+        local off = (frame or 0) * d.step
+        self:customtexturerect(d.rect[1], d.rect[2] + off, d.rect[3], d.rect[4] + off)
+        self:setsize(d.size[1], d.size[2])
+    end
+end
+
+local function drawn(d, init)
+    return Def.Sprite {
+        Texture = d and d.path or BLANK,
+        InitCommand = function(self)
+            if d and d.rect then
+                self:customtexturerect(unpack(d.rect)):setsize(d.size[1], d.size[2])
+            end
+            if init then init(self) end
+        end,
+    }
+end
+O.drawn = drawn
+
+-- everything about how one column looks, worked out once: the noteskin
+-- and the skin editor's preview both draw from this.
+-- down: notes fall (Etterna's Reverse, osu!'s usual direction)
+function O.look(name, data, keys, col, down)
+    local km = O.keymode(data, keys)
+    local c = km and km.columns[col]
+    if c == nil then return nil end
+    local scale = unitScale(km, col)
+    local bottom = (480 - O.hitPosition(data, km)) * scale
+    local keyZoom = O.param(data, "keyScale")
+    local keyOffset = O.param(data, "keyOffset")
+    local st = c.strips or {}
+    -- receptors grow and shrink around the hit line: the point of the key
+    -- picture that sits on it
+    local keyV = 1
+    local kp = c.key or c.keyDown
+    if kp and kp.w and kp.w > 0 then
+        local kh = O.UNIT * kp.h / kp.w
+        if kh > 0 then keyV = math.max(0, math.min(1, (kh - bottom) / kh)) end
+    end
+    local light = function(pic)
+        return pic and {path = pathOf(name, pic), zoom = scale * O.param(data, "explosionScale") * (pic.x2 and 0.5 or 1)} or nil
+    end
+    return {
+        note = drawable(name, c.note, st.note), head = drawable(name, c.head or c.note, st.head),
+        body = drawable(name, c.body, st.body), tail = drawable(name, c.tail, st.tail),
+        key = pathOf(name, c.key), keyDown = pathOf(name, c.keyDown), hint = pathOf(name, c.hint),
+        noteV = O.param(data, "anchor") == "center" and 0.5 or (down and 1 or 0),
+        noteZoom = O.param(data, "noteScale"),
+        keyV = keyV,
+        keyY = down and keyOffset or -keyOffset,
+        keyZoom = keyZoom,
+        keyZoomY = down and keyZoom or -keyZoom,
+        showKeys = O.param(data, "showKeys"),
+        feedback = O.param(data, "receptorFeedback"),
+        laneAlpha = O.param(data, "laneAlpha"),
+        laneColor = color(O.param(data, "laneColor") or "#000000"),
+        explosions = O.param(data, "explosions"),
+        lightN = light(km.lightN), lightL = light(km.lightL),
+    }
+end
+
+-- one part of the notefield for column col. opts.reverse overrides the
+-- player's scroll direction
+function O.part(name, data, keys, col, element, opts)
+    opts = opts or {}
+    local down = opts.reverse
+    if down == nil then down = isReverse() end
+    local L = O.look(name, data, keys, col, down)
+    if L == nil then return nil end
+
+    local function notePic(d)
+        return drawn(d, function(self)
+            self:valign(L.noteV):zoom(L.noteZoom)
+        end)
+    end
+
+    if element == "Tap Note" then
+        return notePic(L.note)
+    elseif element:find("Head") then
+        return notePic(L.head)
+    elseif element:find("Body") then
+        return Def.Sprite {Texture = L.body and L.body.path or BLANK}
+    elseif element:find("BottomCap") then
+        return Def.Sprite {Texture = L.tail and L.tail.path or BLANK}
+    elseif element:find("TopCap") or element:find("Tail") then
+        return Def.Sprite {Texture = BLANK}
+    elseif element == "Receptor" then
+        local function keyPic(path, pressed)
+            return sprite(path, function(self)
+                self:valign(L.keyV):zoomx(L.keyZoom):zoomy(L.keyZoomY):y(L.keyY)
+                self:visible(L.showKeys and path ~= nil and not pressed)
+            end) .. {Name = pressed and "KeyDown" or "Key"}
+        end
+        local pressable = L.showKeys and L.feedback and L.keyDown ~= nil
+        return Def.ActorFrame {
+            PressCommand = function(self)
+                if not pressable then return end
+                self:GetChild("Key"):visible(false)
+                self:GetChild("KeyDown"):visible(true)
+            end,
+            LiftCommand = function(self)
+                if not pressable then return end
+                self:GetChild("Key"):visible(L.key ~= nil)
+                self:GetChild("KeyDown"):visible(false)
+            end,
+            Def.Quad {
+                InitCommand = function(self)
+                    self:zoomto(O.UNIT, 4000):diffuse(L.laneColor):diffusealpha(L.laneAlpha):visible(L.laneAlpha > 0)
+                end,
+            },
+            keyPic(L.key, false),
+            keyPic(L.keyDown, true),
+            sprite(L.hint, function(self) self:visible(L.showKeys and L.hint ~= nil) end),
+        }
+    elseif element == "Explosion" then
+        if not L.explosions then return Def.Actor {} end
+        local function light(l)
+            if l == nil then return Def.Actor {} end
+            return sprite(l.path, function(self)
+                self:blend("BlendMode_Add"):zoom(l.zoom):diffusealpha(0)
+            end)
+        end
+        local flash = function(self)
+            local z = L.lightN.zoom
+            self:finishtweening():diffusealpha(1):zoom(z * 1.05):decelerate(0.22):diffusealpha(0):zoom(z)
+        end
+        local on = function(self) self:finishtweening():diffusealpha(1) end
+        local off = function(self) self:finishtweening():diffusealpha(0) end
+        return Def.ActorFrame {
+            light(L.lightN) .. {W1Command = flash, W2Command = flash, W3Command = flash, W4Command = flash, W5Command = flash},
+            light(L.lightL) .. {HoldingOnCommand = on, HoldingOffCommand = off, RollOnCommand = on, RollOffCommand = off},
+        }
+    end
+    return nil
+end
+
+-- called by every imported skin's NoteSkin.lua
+function O.noteskin(name, ret)
+    local fallbackLoad = ret.Load
+    ret.Load = function()
+        local button, element = Var "Button", Var "Element"
+        local data = O.load(name)
+        local col, keys = columnOf(button)
+        local actor = data and col and O.part(name, data, keys, col, element)
+        if actor then return actor end
+        return fallbackLoad()
+    end
+    return ret
+end
+
+---------------------------------------------------------------------------
+-- playfield width (any noteskin): Rebirth's per-keymode notefield size.
+-- Columns are widened (NoteFieldWidth) and moved apart by the same amount
+-- (NoteFieldSpacing), so they stay side by side.
+
+COMP.playfield = {}
+local P = COMP.playfield
+
+local function sizesOf(keys)
+    local pc = playerConfig and playerConfig:get_data()
+    return pc and pc.GameplaySizes and pc.GameplaySizes[keys .. "K"]
+end
+
+function P.width(keys)
+    local s = sizesOf(keys)
+    return s and tonumber(s.NoteFieldWidth) or 1
+end
+
+function P.setWidth(keys, w)
+    local s = sizesOf(keys)
+    if s == nil then return end
+    w = math.max(0.5, math.min(2, math.floor(w * 100 + 0.5) / 100))
+    s.NoteFieldWidth = w
+    s.NoteFieldSpacing = O.UNIT * (w - 1)
+    playerConfig:set_dirty()
+    playerConfig:save()
+end

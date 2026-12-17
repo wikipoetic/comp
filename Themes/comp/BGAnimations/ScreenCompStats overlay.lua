@@ -127,33 +127,24 @@ local danPanel = Def.ActorFrame {
             self:GetChild("Name"):settext(e.available == false and "Unavailable" or "No dan yet")
             self:GetChild("Raw"):settextf("%d clears counted, 4 needed", e.clears or 0)
         end
-        local maxv = 0
-        for _, tile in ipairs(COMP.dans.TILES) do
-            local tt = e.tiles and e.tiles[tile]
-            if tt and tt.value then maxv = math.max(maxv, tt.value) end
-        end
+        local values, weakest = {}, nil
         for i, tile in ipairs(COMP.dans.TILES) do
-            local tt = e.tiles and e.tiles[tile] or {}
-            local row = self:GetChild("Tile" .. i)
-            row:GetChild("Value"):settext(tt.value and string.format("%.2f", tt.value) or "-")
-            row:GetChild("Bar"):playcommand("SetBar", {
-                fraction = tt.value and tt.value / math.max(1, maxv * 1.1) or 0,
-                color = (e.weakest == tile) and U.BAD or U.accent()})
+            local tt = e.tiles and e.tiles[tile]
+            values[i] = tt and tt.value or nil
+            if e.weakest == tile then weakest = i end
         end
+        self:GetChild("Web"):playcommand("SetRadar", {values = values, weakest = weakest})
     end,
     Def.Sprite {Name = "Badge", InitCommand = function(self) self:halign(0.5):valign(0.5):xy(px(18) + badgeH * 0.55, h1 * 0.58) end},
     U.text {name = "Name", x = px(24) + badgeH * 1.15, y = h1 * 0.5, zoom = z(36), large = true, color = "accent", maxwidth = danW * 0.3},
     U.text {name = "Raw", x = px(24) + badgeH * 1.15, y = h1 * 0.72, zoom = z(13), color = U.DIM, maxwidth = danW * 0.3},
 }
-for i, tile in ipairs(COMP.dans.TILES) do
-    local tw = danW * 0.34
-    danPanel[#danPanel + 1] = Def.ActorFrame {
-        Name = "Tile" .. i,
-        InitCommand = function(self) self:xy(danW * 0.62, h1 * 0.24 + (i - 1) * h1 * 0.18) end,
-        U.text {x = 0, y = 0, zoom = z(14), color = U.DIM, text = COMP.dans.TILE_NAMES[tile]},
-        U.text {name = "Value", x = tw, y = 0, zoom = z(14), color = U.TEXT, align = 1},
-        U.bar(0, px(12), tw, px(5), "Bar"),
-    }
+-- the four tiles as a web
+do
+    local labels = {}
+    for i, tile in ipairs(COMP.dans.TILES) do labels[i] = COMP.dans.TILE_NAMES[tile] end
+    danPanel[#danPanel + 1] = U.radar {name = "Web", r = h1 * 0.25, labels = labels, zoom = z(12),
+        init = function(self) self:xy(danW * 0.8, h1 * 0.56) end}
 end
 p1[#p1 + 1] = danPanel
 

@@ -146,91 +146,10 @@ local px0 = pad * 2 + listW
 local box = math.min(px(420), H - headerH - px(330))
 local pickY = headerH + pad + px(40)
 t[#t + 1] = U.panel(px0, headerH + pad, W - px0 - pad, box + px(70), "Colour picker")
-local hue, sat, val = 0, 0, 0
-local function readSlot()
-    local hx = hexes()[state.slot]
-    if hx then hue, sat, val = colorToHSVNums(color(hx)) end
-end
-local function writeSlot()
-    local c = HSV(hue, 1 - sat, 1 - val)
-    setSlot(state.slot, "#" .. ColorToHex(c):sub(1, 6):upper())
-end
-local picker = Def.ActorFrame {
-    Name = "Picker",
-    InitCommand = function(self) self:xy(px0 + px(24), pickY) end,
-    RefreshCommand = function(self)
-        readSlot()
-        self:GetChild("Dot"):xy(box * hue / 360, box * val)
-        self:GetChild("SatOverlay"):diffusealpha(sat)
-        self:GetChild("SatDot"):y(box * sat)
-        local hx = hexes()[state.slot] or "#FFFFFF"
-        self:GetChild("Current"):diffuse(color(hx))
-        self:GetChild("Hex"):settext(hx)
-    end,
-    Def.Sprite {
-        Texture = THEME:GetPathG("", "color_hsv"),
-        InitCommand = function(self) self:halign(0):valign(0):zoomto(box, box) end,
-    },
-    Def.Sprite {
-        Name = "SatOverlay",
-        Texture = THEME:GetPathG("", "color_sat_overlay"),
-        InitCommand = function(self) self:halign(0):valign(0):zoomto(box, box) end,
-    },
-    UIElements.QuadButton(1) .. {
-        InitCommand = function(self) self:halign(0):valign(0):zoomto(box, box):diffusealpha(0) end,
-        MouseDownCommand = function(self, p) self:playcommand("Pick", p) end,
-        MouseDragCommand = function(self, p) self:playcommand("Pick", p) end,
-        PickCommand = function(self, p)
-            if p.event ~= "DeviceButton_left mouse button" then return end
-            hue = math.max(0, math.min(359.99, 359.99 * p.MouseX / box))
-            val = math.max(0, math.min(1, p.MouseY / box))
-            writeSlot()
-        end,
-    },
-    Def.Quad {Name = "Dot", InitCommand = function(self) self:zoomto(px(12), px(12)):diffuse(color("#ffffff")) end},
-    -- saturation bar
-    Def.Quad {
-        InitCommand = function(self)
-            self:halign(0):valign(0):x(box + px(20)):zoomto(px(28), box)
-            self:diffusetopedge(color("#ffffff")):diffusebottomedge(color("#808080"))
-        end,
-    },
-    UIElements.QuadButton(1) .. {
-        InitCommand = function(self) self:halign(0):valign(0):x(box + px(20)):zoomto(px(28), box):diffusealpha(0) end,
-        MouseDownCommand = function(self, p) self:playcommand("Sat", p) end,
-        MouseDragCommand = function(self, p) self:playcommand("Sat", p) end,
-        SatCommand = function(self, p)
-            if p.event ~= "DeviceButton_left mouse button" then return end
-            sat = math.max(0, math.min(1, p.MouseY / box))
-            writeSlot()
-        end,
-    },
-    Def.Quad {Name = "SatDot", InitCommand = function(self) self:halign(0):x(box + px(16)):zoomto(px(36), px(4)):diffuse(color("#ffffff")) end},
-    -- the colour being edited, and its hex (click to type one)
-    Def.Quad {Name = "Current", InitCommand = function(self) self:halign(0):valign(0):xy(box + px(72), 0):zoomto(px(120), px(120)) end},
-    U.text {name = "Hex", x = box + px(72), y = px(142), zoom = z(20), color = U.TEXT},
-    UIElements.TextButton(1, 1, "Common Normal") .. {
-        InitCommand = function(self)
-            self:xy(box + px(72) + px(60), px(186))
-            self:GetChild("Text"):zoom(z(15)):settext("Type a hex code"):diffuse(U.DIM)
-            self:GetChild("BG"):zoomto(px(120), px(32)):diffuse(U.SURFACE2)
-        end,
-        ClickCommand = function(self, p)
-            if p.update ~= "OnMouseDown" then return end
-            SCREENMAN:AddNewScreenToTop("ScreenTextEntry")
-            SCREENMAN:GetTopScreen():Load({
-                Question = "Colour as a hex code (#RRGGBB)",
-                MaxInputLength = 7,
-                InitialAnswer = hexes()[state.slot] or "#",
-                OnOK = function(answer)
-                    local hx = answer:match("^#?(%x%x%x%x%x%x)$")
-                    if hx then setSlot(state.slot, "#" .. hx:upper()) end
-                end,
-                Validate = function() return true, "" end,
-                OnCancel = function() end,
-            })
-        end,
-    },
+local picker = U.colorPicker {
+    x = px0 + px(24), y = pickY, box = box,
+    get = function() return hexes()[state.slot] end,
+    set = function(hex) setSlot(state.slot, hex) end,
 }
 t[#t + 1] = picker
 

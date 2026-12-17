@@ -120,32 +120,24 @@ local dan = Def.ActorFrame {
             self:GetChild("Name"):settext("Not enough clears")
             self:GetChild("Raw"):settextf("%d clears count; an estimate needs 4", e.clears)
         end
-        local maxv = 0
-        for _, tile in ipairs(D.TILES) do
-            local tt = e.tiles[tile]
-            if tt and tt.value then maxv = math.max(maxv, tt.value) end
-        end
+        local values, weakest = {}, nil
         for i, tile in ipairs(D.TILES) do
-            local tt = e.tiles[tile] or {}
-            local row = self:GetChild("Tile" .. i)
-            row:GetChild("Value"):settext(tt.value and string.format("%.2f", tt.value) or "-")
-            row:GetChild("Bar"):playcommand("SetBar", {fraction = tt.value and tt.value / math.max(1, maxv * 1.1) or 0,
-                color = e.weakest == tile and U.BAD or U.accent()})
+            local tt = e.tiles[tile]
+            values[i] = tt and tt.value or nil
+            if e.weakest == tile then weakest = i end
         end
+        self:GetChild("Web"):playcommand("SetRadar", {values = values, weakest = weakest})
     end,
     Def.Sprite {Name = "Badge", InitCommand = function(self) self:xy(px(24) + badgeH * 0.6, h1 * 0.56) end},
     U.text {name = "Name", x = px(40) + badgeH * 1.2, y = h1 * 0.46, zoom = z(40), large = true, color = "accent", maxwidth = danW * 0.4},
     U.text {name = "Raw", x = px(40) + badgeH * 1.2, y = h1 * 0.68, zoom = z(15), color = U.DIM, maxwidth = danW * 0.4},
 }
-for i, tile in ipairs(D.TILES) do
-    local tw = danW * 0.3
-    dan[#dan + 1] = Def.ActorFrame {
-        Name = "Tile" .. i,
-        InitCommand = function(self) self:xy(danW * 0.64, h1 * 0.24 + (i - 1) * h1 * 0.18) end,
-        U.text {x = 0, y = 0, zoom = z(15), color = U.DIM, text = D.TILE_NAMES[tile]},
-        U.text {name = "Value", x = tw, y = 0, zoom = z(15), color = U.TEXT, align = 1},
-        U.bar(0, px(13), tw, px(5), "Bar"),
-    }
+-- the four tiles as a web
+do
+    local labels = {}
+    for i, tile in ipairs(D.TILES) do labels[i] = D.TILE_NAMES[tile] end
+    dan[#dan + 1] = U.radar {name = "Web", r = h1 * 0.27, labels = labels, zoom = z(14),
+        init = function(self) self:xy(danW * 0.76, h1 * 0.55) end}
 end
 t[#t + 1] = dan
 

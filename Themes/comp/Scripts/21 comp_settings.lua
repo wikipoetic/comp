@@ -380,6 +380,13 @@ local function extraOptions()
             Choices = {{Name = "Edit", ChosenFunction = function() openScreen("ScreenCompTheme") end}},
         },
         {
+            Name = "Skin Editor",
+            DisplayName = "Skin Editor",
+            Type = "Button",
+            Explanation = "Change how your notes and receptors look: receptor feedback, size or hide them, playfield width, and note colours per lane or per snap (8ths, 16ths, 32nds...). Import osu! skins (.osk) here too.",
+            Choices = {{Name = "Edit", ChosenFunction = function() openScreen("ScreenCompSkin") end}},
+        },
+        {
             Name = "Discord Rich Presence",
             DisplayName = "Discord Rich Presence",
             Type = "Button",
