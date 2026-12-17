@@ -21,6 +21,7 @@ local state = {
     found = {},      -- importable skins found on this PC
     importIdx = 1,
     dirtyAt = nil,   -- colours changed, strips not rebuilt yet
+    confirmDelete = nil, -- skin waiting for a second Enter to be deleted
 }
 
 local function name() return O.nameOfNoteskin(state.skin) end
@@ -81,6 +82,16 @@ local function importSkin()
         SCREENMAN:SystemMessage("Could not import that skin: " .. tostring(err))
     end
 end
+
+-- the preview draws the skin being edited without making it your skin:
+-- only the per-song option levels change, and they go back on leaving
+local PREVIEW_LEVELS = {"ModsLevel_Stage", "ModsLevel_Song", "ModsLevel_Current"}
+local function previewSkin(skin)
+    local ps = GAMESTATE:GetPlayerState()
+    for _, lv in ipairs(PREVIEW_LEVELS) do ps:GetPlayerOptions(lv):NoteSkin(skin) end
+end
+
+local SKIN_ROWS = 1 -- rows in the skins list (set with the layout below)
 
 local function markDirty() state.dirtyAt = GetTimeSinceStart() end
 
@@ -167,6 +178,33 @@ local KINDS = {
             })
         end,
     },
+    delete = {
+        value = function()
+            if state.confirmDelete and O.sameSkin(state.confirmDelete, state.skin) then
+                return "Enter again to delete " .. name() .. " for good"
+            end
+            local d = data()
+            return d and d.builtin and "comp's own skin can't be deleted" or "Enter: delete " .. name()
+        end,
+        activate = function()
+            if not (state.confirmDelete and O.sameSkin(state.confirmDelete, state.skin)) then
+                state.confirmDelete = state.skin
+                return
+            end
+            state.confirmDelete = nil
+            local gone = name()
+            if state.dirtyAt then state.dirtyAt = nil end
+            local ok, err = O.delete(gone)
+            if not ok then
+                SCREENMAN:SystemMessage("Not deleted: " .. tostring(err))
+                return
+            end
+            useSkin(O.currentNoteskin())
+            if not O.load(name() or "") then useSkin(O.installed()[1]) end
+            SCREENMAN:SystemMessage("Deleted " .. gone)
+            MESSAGEMAN:Broadcast("CompOskChanged")
+        end,
+    },
     reset = {
         value = function() return "" end,
         activate = function()
@@ -201,9 +239,10 @@ local function visibleRows()
     end
     out[#out + 1] = {kind = "reset", label = "Reset colours"}
     out[#out + 1] = {kind = "saveas", label = "Save as a new skin"}
+    out[#out + 1] = {kind = "delete", label = "Delete this skin"}
     return out
 end
-local MAX_ROWS = #BASE_ROWS + math.max(MAX_KEYS, #O.SNAPS) + 2
+local MAX_ROWS = #BASE_ROWS + math.max(MAX_KEYS, #O.SNAPS) + 3
 
 local function isColor(r) return r.kind == "lane" or r.kind == "snap" end
 
@@ -249,6 +288,7 @@ local t = Def.ActorFrame {
             if state.dirtyAt and GetTimeSinceStart() - state.dirtyAt > REBUILD_DELAY then
                 state.dirtyAt = nil
                 if name() then O.rebuild(name()) end
+                state.changed = true
                 self:playcommand("Refresh")
             end
         end)
@@ -257,21 +297,33 @@ local t = Def.ActorFrame {
             local rows = visibleRows()
             local b = event.button
             local first = event.type == "InputEventType_FirstPress"
+            local nav = {MenuUp = 1, Up = 1, MenuDown = 1, Down = 1, MenuLeft = 1, Left = 1, MenuRight = 1, Right = 1}
+            if nav[b] then state.confirmDelete = nil end
             if b == "Back" and first then
                 if state.dirtyAt and name() then O.rebuild(name()) end
                 SCREENMAN:GetTopScreen():Cancel()
                 return
             elseif b == "MenuUp" or b == "Up" then state.row = state.row == 1 and #rows or state.row - 1
             elseif b == "MenuDown" or b == "Down" then state.row = state.row % #rows + 1
-            elseif b == "MenuLeft" or b == "Left" then change(rows[state.row], -1)
-            elseif b == "MenuRight" or b == "Right" then change(rows[state.row], 1)
-            elseif b == "Start" and first then activate(rows[state.row])
+            elseif b == "MenuLeft" or b == "Left" then change(rows[state.row], -1) state.changed = true
+            elseif b == "MenuRight" or b == "Right" then change(rows[state.row], 1) state.changed = true
+            elseif b == "Start" and first then activate(rows[state.row]) state.changed = true
             elseif event.DeviceInput.button == "DeviceButton_left mouse button" and first then
                 local hit = false
                 for i = 1, #rows do
                     if U.over(self:GetChild("Row" .. i):GetChild("BG")) then
                         state.row = i
                         activate(rows[i])
+                        state.changed = true
+                        hit = true
+                    end
+                end
+                local list = self:GetChild("Skins")
+                for i = 1, SKIN_ROWS do
+                    local row = list and list:GetChild("Skin" .. i)
+                    if row and row.skin and row:GetVisible() and U.over(row:GetChild("BG")) then
+                        useSkin(row.skin)
+                        state.changed = true
                         hit = true
                     end
                 end
@@ -285,6 +337,7 @@ local t = Def.ActorFrame {
         self:playcommand("Refresh")
     end,
     CompOskChangedMessageCommand = function(self) self:playcommand("Refresh") end,
+    OffCommand = function() previewSkin(O.currentNoteskin()) end,
 }
 t[#t + 1] = U.background()
 t[#t + 1] = header
@@ -335,6 +388,48 @@ local pickY = pvY
 local pickH = box + px(300)
 
 t[#t + 1] = U.panel(rx, pickY, rw, pickH, "Colour")
+
+-- every skin comp can edit, the one being edited marked; click one to edit it
+local listY = pickY + pickH + pad
+local listH = H - listY - pad
+local skinRowH = px(24)
+SKIN_ROWS = math.max(1, math.floor((listH - px(50)) / skinRowH))
+local skinsFrame = Def.ActorFrame {
+    Name = "Skins",
+    RefreshCommand = function(self)
+        local skins = O.installed()
+        local cur = 1
+        for i, sk in ipairs(skins) do if O.sameSkin(sk, state.skin) then cur = i end end
+        local first = math.max(1, math.min(cur - math.floor(SKIN_ROWS / 2), #skins - SKIN_ROWS + 1))
+        self:GetChild("Count"):settext(#skins .. (#skins == 1 and " skin" or " skins"))
+        for i = 1, SKIN_ROWS do
+            local sk = skins[first + i - 1]
+            self:GetChild("Skin" .. i):playcommand("Show", {skin = sk, on = sk ~= nil and first + i - 1 == cur})
+        end
+    end,
+    U.panel(rx, listY, rw, listH, "Skins"),
+    U.text {name = "Count", x = rx + rw - px(18), y = listY + px(26), zoom = z(14), color = U.DIM, align = 1},
+}
+for i = 1, SKIN_ROWS do
+    skinsFrame[#skinsFrame + 1] = Def.ActorFrame {
+        Name = "Skin" .. i,
+        InitCommand = function(self) self:xy(rx + px(12), listY + px(44) + (i - 1) * skinRowH) end,
+        ShowCommand = function(self, p)
+            self.skin = p.skin
+            self:visible(p.skin ~= nil)
+            if p.skin == nil then return end
+            local d = O.load(O.nameOfNoteskin(p.skin) or "")
+            self:GetChild("BG"):diffuse(p.on and U.alpha(U.accent(), 0.14) or U.SURFACE)
+            self:GetChild("Name"):settext(O.nameOfNoteskin(p.skin) .. (d and d.builtin and "  (comp's own)" or ""))
+                :diffuse(p.on and U.TEXT or U.DIM)
+            self:GetChild("Use"):settext(O.sameSkin(O.currentNoteskin(), p.skin) and "in use" or "")
+        end,
+        U.rect(0, 0, rw - px(24), skinRowH - px(3), U.SURFACE, "BG"),
+        U.text {name = "Name", x = px(10), y = (skinRowH - px(3)) / 2, zoom = z(14), color = U.DIM, maxwidth = rw - px(110)},
+        U.text {name = "Use", x = rw - px(34), y = (skinRowH - px(3)) / 2, zoom = z(13), color = U.DIM, align = 1},
+    }
+end
+t[#t + 1] = skinsFrame
 t[#t + 1] = U.text {
     name = "PickHint", x = rx + px(24), y = pickY + px(80), zoom = z(17), color = U.DIM,
     text = "Choose a lane (or, with Note colours By snap, a snap) to paint it. Lanes you leave alone keep the skin's own colours; painting keeps the skin's shading.",
@@ -389,130 +484,160 @@ t[#t + 1] = U.text {name = "PvInfo", x = pvX + pvW - px(18), y = pvY + px(26), z
     end,
 }
 
-local NOTE_FRAMES = {0, 1, 3, 5} -- 4th, 8th, 16th, 32nd, bottom to top
-local NOTE_GAP = 80
-local HOLD_LEN = 100
-local FIELD_TOP = HOLD_LEN + NOTE_GAP * (#NOTE_FRAMES + 1) + 40 -- above the hit line
-local FIELD_BOTTOM = 200 -- below it (receptor pictures)
-local fieldH = FIELD_TOP + FIELD_BOTTOM
-local pressed = {lane = 0, t = 0}
+-- the game's own note field, as in gameplay (your scroll direction, speed,
+-- receptor size and playfield width), scaled into the panel. It plays a
+-- demo pattern like autoplay: taps by snap, then long notes and chords.
 
-local function lanePreview(col)
-    local look
-    local lane = Def.ActorFrame {
-        Name = "Lane" .. col,
-        PvLoadCommand = function(self, p)
-            look = p.looks[col]
-            self:visible(look ~= nil)
-            if look == nil then return end
-            self:x(p.xs[col]):zoomx(p.width)
-            self:GetChild("Key"):playcommand("Pv")
-            self:GetChild("KeyDown"):playcommand("Pv")
-            self:GetChild("Hint"):playcommand("Pv")
-            self:GetChild("Light"):playcommand("Pv")
-            for n = 1, #NOTE_FRAMES do self:GetChild("Note" .. n):playcommand("Pv") end
-            self:GetChild("Body"):playcommand("Pv")
-            self:GetChild("Head"):playcommand("Pv")
-            self:playcommand("PvPress", {on = false})
-        end,
-        PvPressCommand = function(self, p)
-            if look == nil then return end
-            local fb = look.showKeys and look.feedback and look.keyDown ~= nil
-            self:GetChild("Key"):visible(look.showKeys and look.key ~= nil and not (p.on and fb))
-            self:GetChild("KeyDown"):visible(p.on and fb)
-            if p.on and look.explosions and look.lightN then
-                local l = self:GetChild("Light")
-                l:finishtweening():diffusealpha(1):zoom(look.lightN.zoom * 1.05):decelerate(0.22):diffusealpha(0):zoom(look.lightN.zoom)
+-- {beat, lane (1 = leftmost; negative counts from the right), hold beats}
+local DEMO = {
+    {0, 1}, {1, 2}, {2, -2}, {3, -1},                          -- 4ths
+    {4, 1}, {4.5, 2}, {5, -2}, {5.5, -1},                      -- 8ths
+    {6, 1}, {6 + 1/3, 2}, {6 + 2/3, -2}, {7, -1},              -- 12ths
+    {7.5, 1}, {7.75, 2}, {8, -2}, {8.25, -1},                  -- 16ths
+    {9, 1}, {9 + 1/6, 2}, {9 + 2/6, -2}, {9.5, -1},            -- 24ths
+    {10, 1}, {10.125, 2}, {10.25, -2}, {10.375, -1},           -- 32nds
+    {11, 1, 3}, {11.5, -1}, {12, -2}, {12.5, -1}, {13, -2},    -- a long note under taps
+    {14.5, -1, 1.5}, {14.5, 2}, {15, 1}, {15.5, 2},
+    {17, 1, 1}, {17, 2, 1}, {17, -2, 1}, {17, -1, 1},          -- long note chord
+    {18.5, 1}, {18.5, -1}, {19, 2, 2}, {19.5, -1}, {20, 1}, {20.5, -1},
+}
+local DEMO_END = 22.5 -- beats, then it starts over
+local LEAD = 2.5      -- seconds before the first note reaches the receptors
+local PRESS_TIME = 0.08
+
+local demo = {notes = {}, i = 1, t = 0, from = 0, to = 0, held = {}, cols = 4}
+
+local function curSteps()
+    local steps = GAMESTATE:GetCurrentSteps()
+    if steps then return steps end
+    -- nothing chosen yet: the first chart for this key mode (style)
+    local st = GAMESTATE:GetCurrentStyle()
+    local want = st and st:GetStepsType()
+    for _, song in ipairs(SONGMAN:GetAllSongs()) do
+        for _, c in ipairs(song:GetChartsOfCurrentGameMode()) do
+            if want == nil or c:GetStepsType() == want then
+                GAMESTATE:SetCurrentSong(song)
+                GAMESTATE:SetCurrentSteps(PLAYER_1, c)
+                return c
             end
-        end,
-    }
-    local function keyPic(nm, pick)
-        lane[#lane + 1] = Def.Sprite {
-            Name = nm,
-            PvCommand = function(self)
-                local path = pick(look)
-                self:visible(path ~= nil)
-                if path then
-                    self:Load(path):valign(look.keyV):zoomx(look.keyZoom):zoomy(look.keyZoom):y(look.keyY)
-                end
-            end,
-        }
+        end
     end
-    keyPic("Key", function(l) return l.key end)
-    keyPic("KeyDown", function(l) return l.keyDown end)
-    lane[#lane + 1] = Def.Sprite {
-        Name = "Hint",
-        PvCommand = function(self)
-            self:visible(look.showKeys and look.hint ~= nil)
-            if look.hint then self:Load(look.hint) end
-        end,
-    }
-    for n, frame in ipairs(NOTE_FRAMES) do
-        lane[#lane + 1] = Def.Sprite {
-            Name = "Note" .. n,
-            PvCommand = function(self)
-                O.showOn(self, look.note, frame)
-                self:valign(look.noteV):zoom(look.noteZoom):y(-n * NOTE_GAP + 20 - 35 * ((col - 1) % 2))
-            end,
-        }
-    end
-    -- a long note above the taps: body, then its head
-    local headY = -(#NOTE_FRAMES + 1) * NOTE_GAP + 20 - 35 * ((col - 1) % 2)
-    lane[#lane + 1] = Def.Sprite {
-        Name = "Body",
-        PvCommand = function(self)
-            local b = look.body
-            self:visible(b ~= nil)
-            if b then self:Load(b.path):valign(1):zoomto(O.UNIT * look.bodyScale, HOLD_LEN):y(headY) end
-        end,
-    }
-    lane[#lane + 1] = Def.Sprite {
-        Name = "Head",
-        PvCommand = function(self)
-            O.showOn(self, look.head, 0)
-            self:valign(look.noteV):zoom(look.noteZoom):y(headY)
-        end,
-    }
-    lane[#lane + 1] = Def.Sprite {
-        Name = "Light",
-        PvCommand = function(self)
-            self:visible(look.lightN ~= nil)
-            if look.lightN then self:Load(look.lightN.path):blend("BlendMode_Add"):zoom(look.lightN.zoom):diffusealpha(0) end
-        end,
-    }
-    return lane
+    return nil
 end
 
-local field = Def.ActorFrame {
-    Name = "Field",
-    InitCommand = function(self)
-        self:SetUpdateFunction(function(s, delta)
-            pressed.t = pressed.t + delta
-            if pressed.t < 0.32 then return end
-            pressed.t = 0
-            local keys = state.keys
-            if pressed.lane > 0 then s:GetChild("Lane" .. pressed.lane):playcommand("PvPress", {on = false}) end
-            pressed.lane = pressed.lane % keys + 1
-            s:GetChild("Lane" .. pressed.lane):playcommand("PvPress", {on = true})
-        end)
-    end,
-    RefreshCommand = function(self)
-        local d, nm = data(), name()
-        local keys = state.keys
-        local width = P.width(keys)
-        local looks, xs = {}, {}
-        for c = 1, keys do
-            looks[c] = d and O.look(nm, d, keys, c, true) or nil
-            xs[c] = (c - (keys + 1) / 2) * O.UNIT * width
+-- the demo in song seconds on the chart's timing, so snaps come out right
+local function buildDemo(nf, cols)
+    local steps = curSteps()
+    if steps == nil then return false end
+    local td = steps:GetTimingData()
+    local b0 = math.ceil(td:GetBeatFromElapsedTime(math.max(10, td:GetElapsedTimeFromBeat(0) + 10)))
+    local notes, list = {}, {}
+    for _, n in ipairs(DEMO) do
+        local col = n[2] < 0 and cols + 1 + n[2] or n[2]
+        if col >= 1 and col <= cols then
+            local t0 = td:GetElapsedTimeFromBeat(b0 + n[1])
+            local len = n[3] and (td:GetElapsedTimeFromBeat(b0 + n[1] + n[3]) - t0) or 0
+            notes[#notes + 1] = {t0, col, len}
         end
-        local zoom = math.min(U.S * 1.5, (pvH - px(80)) / fieldH, (pvW - px(40)) / (O.UNIT * (keys * width + 1)))
-        self:xy(pvX + pvW / 2, pvY + px(60) + FIELD_TOP * zoom):zoom(zoom)
-        pressed.lane = 0
-        self:playcommand("PvLoad", {looks = looks, xs = xs, width = width})
+    end
+    table.sort(notes, function(x, y) return x[1] < y[1] end)
+    for i, n in ipairs(notes) do list[i] = {n[1], n[2], n[3]} end
+    nf:LoadDemoNotes(list)
+    demo.notes, demo.cols = notes, cols
+    demo.from = td:GetElapsedTimeFromBeat(b0) - LEAD
+    demo.to = td:GetElapsedTimeFromBeat(b0 + DEMO_END)
+    demo.t, demo.i, demo.held = demo.from, 1, {}
+    return true
+end
+
+local W1, HELD = "TapNoteScore_W1", "HoldNoteScore_Held"
+
+-- move the song on and hit what reaches the receptors, as autoplay does
+local function tickDemo(nf, delta)
+    demo.t = demo.t + delta
+    if demo.t > demo.to then demo.t, demo.i, demo.held = demo.from, 1, {} end
+    nf:SetSongSeconds(demo.t)
+    local feedback = param("receptorFeedback") ~= false
+    while demo.notes[demo.i] and demo.notes[demo.i][1] <= demo.t do
+        local n = demo.notes[demo.i]
+        nf:step(n[2], W1)
+        nf:did_tap_note(n[2], W1, true)
+        demo.held[n[2]] = n[1] + math.max(n[3], PRESS_TIME)
+        demo.i = demo.i + 1
+    end
+    for col, untilT in pairs(demo.held) do
+        if demo.t < untilT then
+            if feedback then nf:set_pressed(col) end
+        else
+            demo.held[col] = nil
+        end
+    end
+    ArrowEffects.Update()
+end
+
+local function styleCols()
+    local st = GAMESTATE:GetCurrentStyle()
+    return st and st:ColumnsPerPlayer() or 4
+end
+
+local pvTop = pvY + px(44)
+local pvFieldH = pvH - px(54)
+t[#t + 1] = U.text {name = "PvNote", x = pvX + px(18), y = pvY + pvH - px(16), zoom = z(13), color = U.DIM, align = 0} .. {
+    RefreshCommand = function(self)
+        local cols = styleCols()
+        self:settext(state.keys ~= cols and ("Shown at " .. cols .. "K, the key count you are playing") or "")
     end,
 }
-for c = 1, MAX_KEYS do field[#field + 1] = lanePreview(c) end
-t[#t + 1] = field
+t[#t + 1] = Def.ActorFrame {
+    Name = "Field",
+    InitCommand = function(self)
+        -- a gameplay screen, scaled to the panel and clipped to it
+        self:xy(pvX + pvW / 2, pvTop + pvFieldH / 2)
+    end,
+    Def.NoteFieldPreview {
+        Name = "NoteField",
+        DrawDistanceBeforeTargetsPixels = H,
+        InitCommand = function(self)
+            self:SetFollowPlayerOptions(false)
+            self:SetUpdateFunction(function(nf, delta)
+                if demo.ready then tickDemo(nf, delta) end
+            end)
+        end,
+        BeginCommand = function(self) self:queuecommand("Refresh") end,
+        RefreshCommand = function(self)
+            local cols = styleCols()
+            -- placed as in gameplay: player offset, column width and spacing
+            local keymode = cols .. "K"
+            local pc = playerConfig and playerConfig:get_data()
+            local xy = pc and pc.GameplayXYCoordinates and pc.GameplayXYCoordinates[keymode] or {}
+            local reverse = GAMESTATE:GetPlayerState():GetCurrentPlayerOptions():UsingReverse()
+            local mini = GAMESTATE:GetPlayerState():GetPlayerOptions("ModsLevel_Preferred"):Mini() or 0
+            self:xy(xy.NoteFieldX or 0, (xy.NoteFieldY or 0) * (reverse and -1 or 1))
+            -- notes appear at the top of the panel, as at the top of the screen
+            local recY = THEME:GetMetric("Player", reverse and "ReceptorArrowsYReverse" or "ReceptorArrowsYStandard")
+            self:UpdateDrawDistance(THEME:GetMetric("Player", "DrawDistanceAfterTargetsPixels"),
+                math.max(0, H / 2 + math.abs(recY + self:GetY()) - O.UNIT / 2))
+            self:zoom(1 - mini / 2)
+            -- the whole screen height fits the panel; narrow it if wide fields would not fit
+            local fieldW = O.UNIT * cols * P.width(cols) * (1 - mini / 2) + O.UNIT
+            self:GetParent():zoom(math.min(pvFieldH / H, (pvW - px(20)) / fieldW))
+            local sizes = pc and pc.GameplaySizes and pc.GameplaySizes[keymode] or {}
+            local cs = self:get_column_actors()
+            local half = math.floor(#cs / 2)
+            for i, col in ipairs(cs) do
+                col:zoomtowidth(P.width(cols)):zoomtoheight(sizes.NoteFieldHeight or 1)
+                col:x((i - half - 1) * (sizes.NoteFieldSpacing or 0))
+            end
+            -- after the draw distance is set: loading uses it
+            if state.changed or not demo.ready or demo.cols ~= cols then
+                state.changed = false
+                if state.skin then previewSkin(state.skin) end
+                demo.ready = buildDemo(self, cols)
+                self:ReloadNoteSkins()
+            end
+        end,
+    },
+}
 
 t[#t + 1] = LoadActor("/Themes/Rebirth/BGAnimations/_mouse.lua")
 return t

@@ -33,6 +33,20 @@ class NoteFieldPreview : public NoteField
 		usingConstantMini = false;
 	}
 	
+	// comp: a demo pattern given in seconds, timed on the current chart, for
+	// previews outside song select (the skin editor)
+	struct DemoNote
+	{
+		float seconds;
+		int track;
+		float holdSeconds;
+	};
+	void LoadDemoNotes(const std::vector<DemoNote>& notes);
+	// moves the song position the note field draws at (no music needed)
+	void SetSongSeconds(float seconds);
+	// reloads the noteskins after their files changed on disk
+	void ReloadNoteSkins();
+
 	[[nodiscard]] auto Copy() const -> NoteFieldPreview* override;
 	void PushSelf(lua_State* L) override;
 
@@ -40,6 +54,7 @@ class NoteFieldPreview : public NoteField
 	NoteData* p_dummyNoteData;
 	NoteData* p_NoteDataFromSteps;
 	bool loadedNoteDataAtLeastOnce = false;
+	bool m_bDemoLoaded = false;
 	bool poseNoteField = false;
 	bool usingConstantMini = false;
 	float constantMini = 0.F;

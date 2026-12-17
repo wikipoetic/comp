@@ -236,6 +236,7 @@ NoteFieldPreview::LoadNoteData(Steps* pSteps, bool bTransform)
 	
 	if (nd != p_NoteDataFromSteps && p_NoteDataFromSteps != nullptr)
 		delete p_NoteDataFromSteps;
+	m_bDemoLoaded = false;
 	p_NoteDataFromSteps = nd;
 
 	if (nd == nullptr) {
@@ -243,6 +244,87 @@ NoteFieldPreview::LoadNoteData(Steps* pSteps, bool bTransform)
 	} else {
 		LoadNoteData(nd);
 	}
+}
+
+void
+NoteFieldPreview::LoadDemoNotes(const std::vector<DemoNote>& notes)
+{
+	const auto* style = attemptToEnsureStyle(m_pPlayerState);
+	if (style == nullptr || GAMESTATE->m_pCurSong == nullptr)
+		return;
+	const auto& td = m_pPlayerState->GetDisplayedTiming();
+	auto* nd = new NoteData;
+	nd->SetNumTracks(style->m_iColsPerPlayer);
+	for (const auto& n : notes) {
+		if (n.track < 0 || n.track >= nd->GetNumTracks())
+			continue;
+		const auto row = BeatToNoteRow(td.GetBeatFromElapsedTime(n.seconds));
+		if (n.holdSeconds > 0.F) {
+			const auto end = BeatToNoteRow(
+			  td.GetBeatFromElapsedTime(n.seconds + n.holdSeconds));
+			if (end > row) {
+				nd->AddHoldNote(n.track, row, end, TAP_ORIGINAL_HOLD_HEAD);
+				continue;
+			}
+		}
+		nd->SetTapNote(n.track, row, TAP_ORIGINAL_TAP);
+	}
+	// load the new data before freeing what the field still points at
+	auto* old = p_NoteDataFromSteps;
+	p_NoteDataFromSteps = nd;
+	LoadNoteData(nd);
+	m_bDemoLoaded = true;
+	delete old;
+}
+
+void
+NoteFieldPreview::SetSongSeconds(float seconds)
+{
+	if (GAMESTATE->m_pCurSong == nullptr || m_pPlayerState == nullptr)
+		return;
+	GAMESTATE->UpdateSongPosition(seconds,
+								  m_pPlayerState->GetDisplayedTiming());
+
+	// play the demo like autoplay: taps vanish when hit, long notes are held
+	// at the receptors (how gameplay draws them), all reset when looping
+	if (!m_bDemoLoaded || p_NoteDataFromSteps == nullptr)
+		return;
+	const auto cur = BeatToNoteRow(GAMESTATE->m_Position.m_fSongBeat);
+	auto* nd = p_NoteDataFromSteps;
+	for (auto t = 0; t < nd->GetNumTracks(); ++t) {
+		for (auto it = nd->begin(t); it != nd->end(t); ++it) {
+			auto& tn = it->second;
+			const auto row = it->first;
+			if (tn.type == TapNoteType_HoldHead) {
+				tn.HoldResult = HoldNoteResult();
+				if (cur >= row + tn.iDuration)
+					tn.HoldResult.hns = HNS_Held;
+				else if (cur >= row) {
+					tn.HoldResult.bHeld = true;
+					tn.HoldResult.bActive = true;
+					tn.HoldResult.iLastHeldRow = cur;
+				}
+			} else
+				tn.result.bHidden = cur >= row;
+		}
+	}
+}
+
+void
+NoteFieldPreview::ReloadNoteSkins()
+{
+	NOTESKIN->RefreshNoteSkinData(GAMESTATE->m_pCurGame);
+	if (m_pNoteData == nullptr)
+		return;
+	std::vector<std::string> names{};
+	for (const auto& d : m_NoteDisplays)
+		names.push_back(d.first);
+	for (const auto& d : names)
+		UncacheNoteSkin(d);
+	CacheAllUsedNoteSkins();
+	Load(m_pNoteData,
+		 m_iDrawDistanceAfterTargetsPixels,
+		 m_iDrawDistanceBeforeTargetsPixels);
 }
 
 void
@@ -451,6 +533,41 @@ class LunaNoteFieldPreview : public Luna<NoteFieldPreview>
 		p->LoadNoteData(s, transform);
 		COMMON_RETURN_SELF;
 	}
+	// {{seconds, column (1-based), hold length in seconds or 0}, ...}
+	static int LoadDemoNotes(T* p, lua_State* L)
+	{
+		luaL_checktype(L, 1, LUA_TTABLE);
+		std::vector<NoteFieldPreview::DemoNote> notes;
+		const auto n = static_cast<int>(lua_objlen(L, 1));
+		notes.reserve(n);
+		for (auto i = 1; i <= n; ++i) {
+			lua_rawgeti(L, 1, i);
+			if (lua_istable(L, -1)) {
+				NoteFieldPreview::DemoNote d{};
+				lua_rawgeti(L, -1, 1);
+				d.seconds = static_cast<float>(lua_tonumber(L, -1));
+				lua_rawgeti(L, -2, 2);
+				d.track = static_cast<int>(lua_tonumber(L, -1)) - 1;
+				lua_rawgeti(L, -3, 3);
+				d.holdSeconds = static_cast<float>(lua_tonumber(L, -1));
+				lua_pop(L, 3);
+				notes.push_back(d);
+			}
+			lua_pop(L, 1);
+		}
+		p->LoadDemoNotes(notes);
+		COMMON_RETURN_SELF;
+	}
+	static int SetSongSeconds(T* p, lua_State* L)
+	{
+		p->SetSongSeconds(FArg(1));
+		COMMON_RETURN_SELF;
+	}
+	static int ReloadNoteSkins(T* p, lua_State* L)
+	{
+		p->ReloadNoteSkins();
+		COMMON_RETURN_SELF;
+	}
 	static int LoadDummyNoteData(T* p, lua_State* L)
 	{
 		p->LoadDummyNoteData();
@@ -480,6 +597,9 @@ class LunaNoteFieldPreview : public Luna<NoteFieldPreview>
 		ADD_METHOD(UpdateYReversePixels);
 		ADD_METHOD(LoadNoteData);
 		ADD_METHOD(LoadDummyNoteData);
+		ADD_METHOD(LoadDemoNotes);
+		ADD_METHOD(SetSongSeconds);
+		ADD_METHOD(ReloadNoteSkins);
 		ADD_METHOD(SetFollowPlayerOptions);
 		ADD_METHOD(SetConstantMini);
 		ADD_METHOD(ResetConstantMini);

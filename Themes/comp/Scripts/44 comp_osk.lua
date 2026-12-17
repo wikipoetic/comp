@@ -595,6 +595,39 @@ function O.saveAs(name, newName)
     return O.PREFIX .. newName
 end
 
+-- deletes an imported skin: its noteskin folders, and its raw pictures
+-- unless another skin was made from the same ones. comp's own skin stays.
+-- If it was the skin in use, comp's own skin is used instead.
+function O.delete(name)
+    local data = O.load(name)
+    if not data then return nil, "no such skin" end
+    name = data.name or name
+    if data.builtin or name:lower() == O.BUILTIN.name:lower() then
+        return nil, "comp's own skin can't be deleted"
+    end
+    if CompOskRemoveDir == nil then return nil, "this build of comp can't delete skins" end
+    local raw = (data.raw or name):lower()
+    local shared = false
+    for _, s in ipairs(O.installed()) do
+        local n = O.nameOfNoteskin(s)
+        local d = n and n:lower() ~= name:lower() and O.load(n)
+        if d and (d.raw or n):lower() == raw then shared = true end
+    end
+    if O.sameSkin(O.currentNoteskin(), O.PREFIX .. name) then
+        O.apply(O.ensureBuiltin() or O.PREFIX .. O.BUILTIN.name)
+    end
+    local removed = false
+    for _, game in ipairs(O.GAMES) do
+        if CompOskRemoveDir("/NoteSkins/" .. game .. "/" .. O.PREFIX .. name) then removed = true end
+        FILEMAN:FlushDirCache("/NoteSkins/" .. game .. "/")
+    end
+    if not removed then return nil, "could not delete the skin's folder" end
+    if not shared then CompOskRemoveDir(O.RAW_DIR .. (data.raw or name)) end
+    cache[name:lower()] = nil
+    GAMESTATE:RefreshNoteSkinData()
+    return true
+end
+
 -- makes sure comp's own skin is installed (and up to date with this
 -- version's pictures)
 function O.ensureBuiltin()

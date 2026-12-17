@@ -24,6 +24,8 @@
  *       copies a skin folder ("Save as a new skin")
  *   CompOskRemove(gamePath) -> true | nil
  *       deletes a picture in a comp skin's img folder (old colour strips)
+ *   CompOskRemoveDir(gamePath) -> true | nil
+ *       deletes a comp skin's folder or its raw pictures (deleting a skin)
  *
  * Paths given by Lua are game paths ("/Save/..."), except the source of
  * CompOskUnpack, which is a path on disk. */
@@ -711,11 +713,47 @@ LuaFunc_CompOskRemove(lua_State* L)
 	return 1;
 }
 
+/* CompOskRemoveDir(gamePath) -> true | nil
+ * deletes a whole skin: only an imported skin's folder
+ * (/NoteSkins/<game>/comp <name>, which must hold comp-skin.json) or its raw
+ * pictures (/Save/comp_osk/<name>) */
+static int
+LuaFunc_CompOskRemoveDir(lua_State* L)
+{
+	std::string path = SArg(1);
+	while (!path.empty() && path.back() == '/')
+		path.pop_back();
+	const auto lower = Lower(path);
+	std::vector<std::string> parts;
+	for (size_t at = 1, next; at <= lower.size(); at = next + 1) {
+		next = lower.find('/', at);
+		if (next == std::string::npos)
+			next = lower.size();
+		parts.push_back(lower.substr(at, next - at));
+	}
+	std::error_code ec;
+	const auto dir = NativePath(path);
+	const bool skin = parts.size() == 3 && parts[0] == "noteskins" &&
+					  parts[2].rfind("comp ", 0) == 0 &&
+					  fs::is_regular_file(dir / "comp-skin.json", ec);
+	const bool raw = parts.size() == 3 && parts[0] == "save" &&
+					 parts[1] == "comp_osk" && !parts[2].empty();
+	if (lower.find("..") != std::string::npos || !(skin || raw) ||
+		!fs::is_directory(dir, ec) || fs::remove_all(dir, ec) == 0 || ec) {
+		lua_pushnil(L);
+		return 1;
+	}
+	FILEMAN->FlushDirCache(path.substr(0, path.find_last_of('/') + 1));
+	lua_pushboolean(L, 1);
+	return 1;
+}
+
 static void
 LuaFunc_Register_CompOsk(lua_State* L)
 {
 	lua_register(L, "CompOskStrip", LuaFunc_CompOskStrip);
 	lua_register(L, "CompOskRemove", LuaFunc_CompOskRemove);
+	lua_register(L, "CompOskRemoveDir", LuaFunc_CompOskRemoveDir);
 	lua_register(L, "CompOskCopyDir", LuaFunc_CompOskCopyDir);
 	lua_register(L, "CompOskFind", LuaFunc_CompOskFind);
 	lua_register(L, "CompOskPick", LuaFunc_CompOskPick);
