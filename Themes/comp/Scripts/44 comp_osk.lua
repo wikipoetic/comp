@@ -823,13 +823,17 @@ function O.part(name, data, keys, col, element, opts)
     elseif el:find("bottomcap") or el:find("topcap") then
         return Def.Sprite {Texture = BLANK}
     elseif el:find("tail") then
-        -- as in osu!: the tail picture sits centred on the end of the long
-        -- note, over the body; turned over when notes rise (osu!'s
-        -- NoteFlipWhenUpsideDown)
+        -- the tail picture sits centred on the end of the long note, over
+        -- the body, pointing away from it: turned over when notes fall
+        -- (downscroll), as drawn when they rise
         if L.tail == nil then return Def.Sprite {Texture = BLANK} end
-        return drawn(L.tail, function(self)
-            self:zoomx(L.bodyScale):zoomy(down and 1 or -1)
-        end)
+        -- in a frame: the engine sets the zoom of the actor it draws, which
+        -- would undo the flip on the picture itself
+        return Def.ActorFrame {
+            drawn(L.tail, function(self)
+                self:zoomx(L.bodyScale):zoomy(down and -1 or 1)
+            end),
+        }
     elseif element == "Receptor" then
         local function keyPic(path, pressed)
             return sprite(path, function(self)
