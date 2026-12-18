@@ -38,7 +38,111 @@ DC.TOKENS = {
     {"diff", "difficulty"}, {"rate", "rate (1.1x)"}, {"msd", "MSD at the rate"}, {"skill", "top skillset"},
     {"keys", "keymode (4K)"}, {"chartdan", "the chart's dan"}, {"dan", "your dan"}, {"rating", "your rating"},
     {"wife", "Wife3 score"}, {"name", "profile name"}, {"custom", "your custom text"},
+    {"random", "a random line from your lines file"},
 }
+
+-- {random}: one line from a text file the player fills in. The file is
+-- read again whenever a new line is picked, so edits show up without a
+-- restart. A new line is picked when the situation changes (menus, song
+-- select, playing, results).
+DC.LINES_FILE = "/Save/comp_discord_lines.txt"
+DC.LINES_START = [[
+# comp: random lines for Discord Rich Presence.
+# Put {random} in a Discord template (or pick the "Random thoughts" preset)
+# and comp shows one of these lines, a new one each time you go somewhere
+# else (menus, song select, playing, results).
+# One line per line. Empty lines and lines starting with # are skipped.
+# Discord shows at most 128 characters.
+
+Thinking about going Extraterrestrial
+Becoming a better player
+Becoming a worse player
+Considering unemployment
+Who the hell is dan?
+Blaming the keyboard
+Blaming the chart
+Blaming the offset
+Fixing my offset for the 40th time
+Rate skipping responsibly
+Rate skipping irresponsibly
+One more song, then sleep
+It's 4am and I'm still here
+Pretending jacks are fun
+Losing to a 0.95x chart
+Grinding stamina instead of homework
+Hydrating (not really)
+Arguing with the judge window
+Wondering if an AA is enough
+Chasing a 93% like it owes me money
+Stretching my wrists between packs
+Building character, one miss at a time
+Downloading a pack I'll never play
+Pressing keys professionally
+Reading MSD like a horoscope
+Coping with a 1 miss
+Looking for the perfect noteskin (again)
+Going for AAAA #5 today (I have 0)
+Touching grass later
+Until failure
+]]
+
+-- makes the lines file with the starter lines if it isn't there yet
+function DC.ensureLinesFile()
+    if FILEMAN:DoesFileExist(DC.LINES_FILE) then return end
+    local f = RageFileUtil.CreateRageFile()
+    if f:Open(DC.LINES_FILE, 2) then
+        f:Write(DC.LINES_START)
+        f:Close()
+    end
+    f:destroy()
+end
+
+function DC.readLines()
+    DC.ensureLinesFile()
+    local lines = {}
+    local f = RageFileUtil.CreateRageFile()
+    if f:Open(DC.LINES_FILE, 1) then
+        local text = f:Read():gsub("^\239\187\191", "")
+        f:Close()
+        for line in (text .. "\n"):gmatch("([^\n]*)\n") do
+            line = line:gsub("\r", ""):gsub("^%s+", ""):gsub("%s+$", "")
+            if line ~= "" and line:sub(1, 1) ~= "#" then
+                -- Discord's limit; don't cut a UTF-8 character in half
+                if #line > 128 then line = line:sub(1, 128):gsub("[\128-\255]*$", "") end
+                lines[#lines + 1] = line
+            end
+        end
+    end
+    f:destroy()
+    return lines
+end
+
+-- opens the lines file in Notepad (or whatever opens .txt files)
+function DC.openLinesFile()
+    DC.ensureLinesFile()
+    if CompOpenSaveFile == nil then return false end
+    return CompOpenSaveFile(DC.LINES_FILE) and true or false
+end
+
+local randomPick = {context = nil, line = nil}
+function DC.randomLine(context)
+    if randomPick.context ~= context then
+        local lines = DC.readLines()
+        local line = nil
+        if #lines == 1 then
+            line = lines[1]
+        elseif #lines > 1 then
+            repeat line = lines[math.random(#lines)] until line ~= randomPick.line
+        end
+        randomPick.context, randomPick.line = context, line
+    end
+    return randomPick.line
+end
+
+-- forget the line, so the next presence picks a new one
+function DC.rerollRandom()
+    randomPick.context = nil
+end
 
 local function settings()
     return compConfig:get_data().Discord
@@ -171,6 +275,12 @@ DC.PRESETS = {
         select = {details = "Browsing {pack}", state = ""},
         menu = {details = "Taking it easy", state = "{custom}"},
         largeText = "comp"}},
+    {name = "Random thoughts", t = {
+        gameplay = {details = "{song}", state = "{rate}" .. SEP .. "{msd} MSD"},
+        results = {details = "{wife} on {title}", state = "{random}"},
+        select = {details = "{random}", state = "{dan}" .. SEP .. "{rating}"},
+        menu = {details = "{random}", state = "{rating} rating"},
+        largeText = "{name}" .. SEP .. "{rating}"}},
     {name = "Streamer", t = {
         gameplay = {details = "{song}", state = "{diff}" .. SEP .. "{rate}" .. SEP .. "{pack}"},
         results = {details = "{wife} on {song}", state = "{rate}" .. SEP .. "{diff}"},
@@ -359,6 +469,7 @@ function DC.values(info)
     v.name = info.name ~= "" and info.name or nil
     local custom = DC.customText()
     v.custom = custom ~= "" and custom or nil
+    v.random = DC.randomLine(info.context)
 
     for _, sw in ipairs(DC.SWITCHES) do
         if not DC.switch(sw.key) then

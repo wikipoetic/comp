@@ -33,6 +33,7 @@
 #include "Etterna/Globals/global.h"
 
 #include "Core/Services/Locator.hpp"
+#include "Core/Platform/Platform.hpp"
 #include "Etterna/Singletons/LuaManager.h"
 #include "RageUtil/File/RageFileManager.h"
 
@@ -627,9 +628,34 @@ LuaFunc_CompOskRemoveDir(lua_State* L)
 	return 1;
 }
 
+/* CompOpenSaveFile(gamePath) -> true | nil
+ * opens a .txt file straight in /Save (e.g. /Save/comp_discord_lines.txt)
+ * in the program Windows uses for it */
+static int
+LuaFunc_CompOpenSaveFile(lua_State* L)
+{
+	const std::string path = SArg(1);
+	const auto lower = Lower(path);
+	const bool ok = lower.rfind("/save/", 0) == 0 &&
+					lower.find('/', 6) == std::string::npos &&
+					lower.find("..") == std::string::npos &&
+					lower.size() > 10 &&
+					lower.compare(lower.size() - 4, 4, ".txt") == 0;
+	std::error_code ec;
+	const auto file = ok ? NativePath(path) : fs::path();
+	if (!ok || !fs::is_regular_file(file, ec) ||
+		!Core::Platform::openWebsite(file.string())) {
+		lua_pushnil(L);
+		return 1;
+	}
+	lua_pushboolean(L, 1);
+	return 1;
+}
+
 static void
 LuaFunc_Register_CompOsk(lua_State* L)
 {
+	lua_register(L, "CompOpenSaveFile", LuaFunc_CompOpenSaveFile);
 	lua_register(L, "CompOskStrip", LuaFunc_CompOskStrip);
 	lua_register(L, "CompOskRemove", LuaFunc_CompOskRemove);
 	lua_register(L, "CompOskRemoveDir", LuaFunc_CompOskRemoveDir);

@@ -23,7 +23,8 @@ comp is an offline fork of [Etterna](https://github.com/etternagame/etterna)
 - **Discord Rich Presence you design**: pick what Discord shows (map name,
   rate, MSD, the chart's dan, your dan, rating, score, your own text) for
   playing, results, song select and menus, with a live preview. Pick one of
-  11 ready-made presets or save your own.
+  12 ready-made presets or save your own. `{random}` shows a random line from
+  `Save/comp_discord_lines.txt`, which you fill with your own lines.
 - **Map import**: one button finds the mania maps of osu!lazer, osu! and
   Quaver on your PC and adds them as packs named after each game. The other
   games' files are only read.

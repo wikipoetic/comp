@@ -28,6 +28,7 @@ rows[#rows + 1] = {kind = "template", line = "details", label = "Line 1"}
 rows[#rows + 1] = {kind = "template", line = "state", label = "Line 2"}
 rows[#rows + 1] = {kind = "large", label = "Hover text"}
 rows[#rows + 1] = {kind = "custom", label = "Custom text"}
+rows[#rows + 1] = {kind = "lines", label = "Random lines"}
 for _, sw in ipairs(DC.SWITCHES) do
     rows[#rows + 1] = {kind = "switch", key = sw.key, label = "Show " .. sw.name}
 end
@@ -51,6 +52,10 @@ local function rowValue(r)
     if r.kind == "custom" then
         local c = DC.customText()
         return c ~= "" and c or "(none)"
+    end
+    if r.kind == "lines" then
+        if state.linesNote then return state.linesNote end
+        return #DC.readLines() .. " lines for {random}   Enter: open the file"
     end
     if r.kind == "switch" then return DC.switch(r.key) and "On" or "Off" end
     return ""
@@ -109,6 +114,14 @@ local function activate(i)
     elseif r.kind == "custom" then
         prompt("Your custom text, used by {custom}.", DC.customText(), function(answer) DC.setCustomText(answer) end)
         return
+    elseif r.kind == "lines" then
+        if DC.openLinesFile() then
+            state.linesNote = "Opened. Saved changes show up with the next line picked"
+        else
+            state.linesNote = "Couldn't open it: it's Save/comp_discord_lines.txt"
+        end
+        DC.rerollRandom()
+        DC.refreshSoon()
     elseif r.kind == "switch" then
         DC.setSwitch(r.key, not DC.switch(r.key))
         return
@@ -130,9 +143,11 @@ local t = Def.ActorFrame {
                 SCREENMAN:GetTopScreen():Cancel()
             elseif b == "MenuUp" or b == "Up" then
                 state.row = state.row == 1 and #rows or state.row - 1
+                state.linesNote = nil
                 MESSAGEMAN:Broadcast("CompDiscordChanged")
             elseif b == "MenuDown" or b == "Down" then
                 state.row = state.row % #rows + 1
+                state.linesNote = nil
                 MESSAGEMAN:Broadcast("CompDiscordChanged")
             elseif (b == "MenuLeft" or b == "Left") and rows[state.row].kind == "preset" then
                 DC.cyclePreset(-1)
