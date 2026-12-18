@@ -166,6 +166,36 @@ function S.ratingChange(unix)
 end
 
 ---------------------------------------------------------------------------
+-- time in game: how long comp has been running, over every session (not
+-- only time in songs). Kept in one small file for the whole install; the
+-- system layer calls S.runtimeTick() every frame and it is written every
+-- S.RUNTIME_SAVE seconds, so a crash loses at most that much.
+
+S.RUNTIME_FILE = "/Save/comp_runtime.txt"
+S.RUNTIME_SAVE = 15
+
+-- survives theme reloads (scripts run again, the Lua state stays): the
+-- seconds before this run, and the clock when they were last written
+compRuntime = compRuntime or {
+    base = tonumber((COMP.readFile(S.RUNTIME_FILE) or ""):match("[%d%.]+")) or 0,
+    savedAt = 0, -- GetTimeSinceStart() of the last write; 0 = start of this run
+}
+local R = compRuntime
+
+-- seconds comp has been running, this session included
+function S.totalRuntime()
+    return R.base + math.max(0, GetTimeSinceStart() - R.savedAt)
+end
+
+function S.runtimeTick()
+    local now = GetTimeSinceStart()
+    if now - R.savedAt < S.RUNTIME_SAVE then return end
+    R.base = R.base + (now - R.savedAt)
+    R.savedAt = now
+    COMP.writeFile(S.RUNTIME_FILE, string.format("%d\n", math.floor(R.base)))
+end
+
+---------------------------------------------------------------------------
 -- formatting
 
 function S.formatDuration(seconds)
@@ -235,6 +265,7 @@ function S.exportJSON()
         plays = query("SELECT * FROM plays ORDER BY unix"),
         ratings = query("SELECT * FROM ratings ORDER BY unix"),
         sessions = {},
+        seconds_in_game = math.floor(S.totalRuntime()),
     }
     for _, s in ipairs(S.sessions()) do
         data.sessions[#data.sessions + 1] = {
@@ -286,7 +317,8 @@ function S.exportHTML()
     add("<div class=tiles>")
     add(string.format("<div class=tile><b>%.2f</b>Overall rating</div>", r.overall or 0))
     add(string.format("<div class=tile><b>%d</b>Plays</div>", sum.plays or 0))
-    add(string.format("<div class=tile><b>%s</b>Time played</div>", S.formatDuration(sum.seconds)))
+    add(string.format("<div class=tile><b>%s</b>Time in songs</div>", S.formatDuration(sum.seconds)))
+    add(string.format("<div class=tile><b>%s</b>Time in game</div>", S.formatDuration(S.totalRuntime())))
     add(string.format("<div class=tile><b>%s</b>Mean Wife3</div>", S.formatPercent(sum.mean_wife)))
     add(string.format("<div class=tile><b>%d</b>Charts</div>", sum.charts or 0))
     add("</div>")

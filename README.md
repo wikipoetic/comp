@@ -1,5 +1,5 @@
 <p align="center">
-    <img src="Docs/comp/assets/comp_logo_c_512.png" width=160px>
+    <img src="Docs/comp/assets/comp_logo_red.webp" alt="comp" width="320">
 </p>
 
 # comp
@@ -9,8 +9,8 @@ comp is an offline fork of [Etterna](https://github.com/etternagame/etterna)
 (Wife3) and difficulty calculator (MinaCalc), and adds:
 
 - **Stats**: rating over time (overall and every skillset, by day, week or
-  month), sessions, accuracy and timing per column. Exports to CSV, JSON and
-  a self-contained HTML report.
+  month), sessions, accuracy and timing per column, time in songs and total
+  time in game. Exports to CSV, JSON and a self-contained HTML report.
 - **Dan estimate**: an osu!mania 4K Reform dan estimate built from your
   Etterna scores (jack, tech, speed and stamina tiles). It's an estimate only.
 - **A new look**: matte black, one accent colour you pick (pastel pink by
@@ -35,6 +35,10 @@ comp is an offline fork of [Etterna](https://github.com/etternagame/etterna)
   dan estimate from their online scores.
 - **Avatars from anywhere**: "+ Add from file" on the avatar page picks an
   image with the normal file dialog.
+- **Skin editor**: note and lane colours (by lane or by snap), receptor and
+  long note sizes for comp's own skin, or for a copy of any noteskin you
+  have. A copy is only made when you save one; your noteskins are never
+  changed.
 
 comp is fully offline: no accounts, no online leaderboards, no multiplayer,
 no uploads. Pack and chart downloads still work.

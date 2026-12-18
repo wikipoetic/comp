@@ -152,18 +152,33 @@ p1[#p1 + 1] = danPanel
 local numX = danX + danW + gap
 local numW = W - numX - pad
 p1[#p1 + 1] = U.panel(numX, y1, numW, h1, "Totals")
+-- {label, value, live}: a live value is read again every second
 local totals = {
     {"Plays", P.fmtCount(summary.plays or 0)},
-    {"Time played", S.formatDuration(summary.seconds or 0)},
+    {"Time in songs", S.formatDuration(summary.seconds or 0)},
+    {"Time in game", nil, function() return S.formatDuration(S.totalRuntime()) end},
     {"Mean Wife3", summary.mean_wife and string.format("%.2f%%", summary.mean_wife * 100) or "-"},
     {"Charts", P.fmtCount(summary.charts or 0)},
 }
+local TOTAL_COLS = 3
 for i, item in ipairs(totals) do
-    local col = (i - 1) % 2
-    local row = math.floor((i - 1) / 2)
-    local x = numX + px(18) + col * (numW / 2)
+    local col = (i - 1) % TOTAL_COLS
+    local row = math.floor((i - 1) / TOTAL_COLS)
+    local x = numX + px(18) + col * (numW / TOTAL_COLS)
     local y = y1 + px(72) + row * px(66)
-    p1[#p1 + 1] = U.text {x = x, y = y, zoom = z(26), large = true, color = U.TEXT, text = item[2], maxwidth = numW / 2 - px(24)}
+    local live = item[3]
+    p1[#p1 + 1] = U.text {x = x, y = y, zoom = z(26), large = true, color = U.TEXT, text = item[2] or live(),
+        maxwidth = numW / TOTAL_COLS - px(24)} .. (live and {
+        OnCommand = function(self)
+            local acc = 0
+            self:SetUpdateFunction(function(a, delta)
+                acc = acc + delta
+                if acc < 1 then return end
+                acc = 0
+                a:settext(live())
+            end)
+        end,
+    } or {})
     p1[#p1 + 1] = U.text {x = x, y = y + px(28), zoom = z(13), color = U.DIM, text = item[1]}
 end
 

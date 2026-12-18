@@ -36,6 +36,7 @@ t[#t + 1] = Def.ActorFrame {
             -- finished chart dans come in every frame (cheap when none)
             if COMP.dans ~= nil and COMP.dans.poll ~= nil then COMP.dans.poll() end
             if COMP.discord ~= nil and COMP.discord.tick ~= nil then COMP.discord.tick() end
+            if COMP.stats ~= nil and COMP.stats.runtimeTick ~= nil then COMP.stats.runtimeTick() end
             -- the library's dan index (for dan search): ten small steps a
             -- second on menu screens; whatever is queued finishes in ~1 s
             indexAcc = indexAcc + delta

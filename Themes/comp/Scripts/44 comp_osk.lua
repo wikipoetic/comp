@@ -12,7 +12,11 @@
 --      changed.
 --   3. Every picture is copied into NoteSkins/<game>/comp <name>/img/ with
 --      "(res 64xH)" in its name, so the game draws it one column (64 units)
---      wide.
+--      wide. The noteskin's own drawn sizes (its "(res WxH)" and
+--      "(doubleres)" names: notes, receptors and long note bodies 90 units
+--      wide, say) are kept as data.sizes and drawn at that size, so the copy
+--      lines up with the playfield exactly like the noteskin.
+--      A comp skin is only made when you save a copy in the skin editor.
 --   4. A tiny NoteSkin.lua calls O.noteskin(), which builds each part of
 --      the noteskin from comp-skin.json. The skin editor changes that file;
 --      the next play (and the editor's preview) uses the new look at once.
@@ -45,8 +49,8 @@ O.JUDGES = {"hit300g", "hit300", "hit200", "hit100", "hit50", "hit0"}
 O.BUILTIN = {name = "Default", path = "/Themes/comp/Skins/Default"}
 -- comp-skin.json / noteskin files version; older skins are rebuilt at start
 -- (3: long notes the right way round in Reverse; 4: body starts behind
--- the head)
-O.DATA_VERSION = 6
+-- the head; 7: copies of noteskins keep the noteskin's drawn sizes)
+O.DATA_VERSION = 7
 
 -- note colour copies, in the engine's order (NoteType); 64th and finer
 -- share the last
@@ -296,7 +300,7 @@ local function bodyOffset(data)
     local head = c and (c.head or c.note)
     if not head or not head.w or head.w <= 0 then return 0 end
     if O.param(data, "anchor") == "center" then return 0 end
-    local h = O.UNIT * head.h / head.w * (O.param(data, "noteScale") or 1)
+    local h = O.UNIT * head.h / head.w * (O.param(data, "noteScale") or 1) * (data.sizes and data.sizes.note or 1)
     return math.floor(h / 2 + 0.5)
 end
 
@@ -375,6 +379,7 @@ function O.importRaw(rawDir, name, replace)
             if s.values.anchor then data.params.anchor = s.values.anchor end
             if s.values.tail == "attached" then data.params.tailAttached = true end
             if s.values.base then data.base = s.values.base end
+            if s.values.sizes then data.sizes = O.parseSizes(s.values.sizes) end
         end
     end
     cache[name:lower()] = data
@@ -706,25 +711,19 @@ function O.noteskinsToEdit()
     return out
 end
 
--- the comp skin made from noteskin skin, if there is one
-function O.madeFrom(skin)
-    for _, s in ipairs(O.installed()) do
-        local d = O.load(O.nameOfNoteskin(s) or "")
-        if d and d.base and d.base:lower() == skin:lower() then return s end
-    end
-    return nil
-end
-
--- "_Down Tap Note 1x8 (doubleres).png" -> "down tap note", 1, 8
+-- "_Down Tap Note 1x8 (doubleres).png" -> "down tap note", 1, 8, hints;
+-- hints: the drawn size the name asks for ({resW = 90} for "(res 90x90)",
+-- {double = true} for "(doubleres)")
 local function pictureName(file)
     local base = file:lower():match("^(.*)%.png$") or file:lower():match("^(.*)%.jpe?g$")
     if base == nil then return nil end
+    local hints = {resW = tonumber(base:match("%(res%s*([%d%.]+)x[%d%.]+%)")), double = base:find("(doubleres)", 1, true) ~= nil}
     base = base:gsub("%b()", "")
     local cols, rows = 1, 1
     local rest, c, r = base:match("^(.-)%s+(%d+)x(%d+)%s*$")
     if rest then base, cols, rows = rest, tonumber(c), tonumber(r) end
     base = trim(base:gsub("^_+", ""):gsub("%s+", " "))
-    return base, cols, rows
+    return base, cols, rows, hints
 end
 
 -- metrics.ini values (first one wins) and the noteskins it falls back on
@@ -772,43 +771,22 @@ local NS_BUTTONS = {
     [7] = {"Left", "Down", "Up", "Down", "Up", "Down", "Right"},
 }
 
--- makes (or opens) the comp skin of installed noteskin skin. The noteskin
--- itself is left as it is. Returns "comp <name>" or nil, error.
-function O.fromNoteskin(skin)
-    if CompOskCut == nil then return nil, "this build of comp can't read noteskins" end
-    local made = O.madeFrom(skin)
-    if made then return made end
+-- the pictures of noteskin skin (and the noteskins it falls back on):
+-- picture name -> {path, cols, rows, hints}; plus its metrics and Rotate table.
+-- nil if the noteskin isn't there.
+local function scanNoteskin(skin)
     local chain, metrics, rotate = noteskinChain(skin)
-    if #chain == 0 then return nil, "noteskin not found" end
-    local files = {} -- picture name -> {path, cols, rows}
+    if #chain == 0 then return nil end
+    local files = {}
     for _, dir in ipairs(chain) do
         FILEMAN:FlushDirCache(dir)
         for _, f in ipairs(FILEMAN:GetDirListing(dir, false, false)) do
-            local n, c, r = pictureName(f)
-            if n and files[n] == nil then files[n] = {path = dir .. f, cols = c, rows = r} end
+            local n, c, r, hints = pictureName(f)
+            if n and files[n] == nil then files[n] = {path = dir .. f, cols = c, rows = r, hints = hints} end
         end
     end
-    local snapsOf = {
-        note = (tonumber(metrics.tapnotenotecolortexturecoordspacingy) or 0) > 0,
-        head = (tonumber(metrics.holdheadnotecolortexturecoordspacingy) or 0) > 0,
-    }
-
-    local name = O.freeName(COMP.safeName(skin))
-    local rawDir = O.RAW_DIR .. name .. "/"
-    if CompOskRemoveDir then CompOskRemoveDir(O.RAW_DIR .. name) end
-
-    local made, n = {}, 0
-    -- saves frame of a picture, turned; returns its raw name and size
-    local function cut(pic, frame, deg)
-        local id = pic.path .. "|" .. frame .. "|" .. deg
-        if made[id] == nil then
-            n = n + 1
-            local rel = "p" .. n
-            local w, h = CompOskCut(pic.path, rawDir .. rel .. ".png", pic.cols, pic.rows, frame, deg)
-            made[id] = w and {rel = rel, w = w, h = h} or false
-        end
-        return made[id] or nil
-    end
+    -- the picture of part for button (the "Down" one, turned, if the
+    -- noteskin draws only that); second value: it was borrowed
     local function findPart(button, part)
         for _, b in ipairs({button:lower(), "down", ""}) do
             for _, e in ipairs(PART_NAMES[part]) do
@@ -818,8 +796,97 @@ function O.fromNoteskin(skin)
         end
         return nil
     end
+    return {files = files, metrics = metrics, rotate = rotate, find = findPart}
+end
 
-    local ini = {"[General]", "Name: " .. name, "", "[comp]", "Anchor: center", "Tail: attached", "Base: " .. skin, ""}
+-- how wide the game draws one frame of pic, w x h pixels after turning deg:
+-- "(res WxH)" names the size of the whole picture, "(doubleres)" halves it
+local function drawnWidth(pic, w, h, deg)
+    local frameW = (deg % 180 ~= 0) and h or w
+    local factor = 1
+    if pic.hints and pic.hints.resW and frameW > 0 then
+        factor = pic.hints.resW / (frameW * pic.cols)
+    elseif pic.hints and pic.hints.double then
+        factor = 0.5
+    end
+    return w * factor
+end
+
+-- the parts whose drawn size a copy keeps (data.sizes: 1 = one column)
+local SIZE_PARTS = {note = "note", key = "key", body = "body"}
+
+function O.parseSizes(text)
+    local out = {}
+    for k, v in tostring(text):gmatch("(%a+)%s*=%s*([%d%.]+)") do
+        if SIZE_PARTS[k] and tonumber(v) and tonumber(v) > 0 then out[k] = tonumber(v) end
+    end
+    return next(out) and out or nil
+end
+
+local function formatSizes(sizes)
+    local out = {}
+    for _, k in ipairs({"note", "key", "body"}) do
+        if sizes[k] then out[#out + 1] = string.format("%s=%.4f", k, sizes[k]) end
+    end
+    return table.concat(out, ",")
+end
+
+-- the drawn sizes of noteskin skin's notes, receptors and long note bodies
+-- (its first 4K column), measured from its pictures; nil if it isn't there
+function O.noteskinSizes(skin)
+    if CompOskCut == nil then return nil end
+    local ns = scanNoteskin(skin)
+    if ns == nil then return nil end
+    local tmp = O.RAW_DIR .. "_measure.png"
+    local sizes = {}
+    for part in pairs(SIZE_PARTS) do
+        local pic = ns.find("Left", part)
+        if pic then
+            local w, h = CompOskCut(pic.path, tmp, pic.cols, pic.rows, 0, 0)
+            if w and w > 0 then sizes[part] = drawnWidth(pic, w, h, 0) / O.UNIT end
+        end
+    end
+    if CompOskRemove then CompOskRemove(tmp) end
+    return next(sizes) and sizes or nil
+end
+
+-- makes a comp skin called newName (an editable copy) from installed
+-- noteskin skin. The noteskin itself is left as it is. Only the skin
+-- editor's "save a copy" calls this. Returns "comp <name>" or nil, error.
+function O.fromNoteskin(skin, newName)
+    if CompOskCut == nil then return nil, "this build of comp can't read noteskins" end
+    local name = COMP.safeName(newName or skin)
+    if name == "" then return nil, "the name is empty" end
+    if O.freeName(name) ~= name then return nil, "a skin called " .. name .. " already exists" end
+    local ns = scanNoteskin(skin)
+    if ns == nil then return nil, "noteskin not found" end
+    local metrics, rotate = ns.metrics, ns.rotate
+    local snapsOf = {
+        note = (tonumber(metrics.tapnotenotecolortexturecoordspacingy) or 0) > 0,
+        head = (tonumber(metrics.holdheadnotecolortexturecoordspacingy) or 0) > 0,
+    }
+
+    local rawDir = O.RAW_DIR .. name .. "/"
+    if CompOskRemoveDir then CompOskRemoveDir(O.RAW_DIR .. name) end
+
+    local made, n = {}, 0
+    local sizes = {}
+    -- saves frame of a picture, turned; returns its raw name and size
+    local function cut(pic, frame, deg)
+        local id = pic.path .. "|" .. frame .. "|" .. deg
+        if made[id] == nil then
+            n = n + 1
+            local rel = "p" .. n
+            local w, h = CompOskCut(pic.path, rawDir .. rel .. ".png", pic.cols, pic.rows, frame, deg)
+            made[id] = w and {rel = rel, w = w, h = h, drawn = drawnWidth(pic, w, h, deg)} or false
+        end
+        return made[id] or nil
+    end
+
+    local ini = {"[General]", "Name: " .. name, "", "[comp]", "Anchor: center", "Tail: attached", "Base: " .. skin}
+    local sizesAt = #ini + 1
+    ini[sizesAt] = ""
+    ini[#ini + 1] = ""
     for _, keys in ipairs(O.KEYMODES) do
         local widths, sec, keyH = {}, {}, nil
         for c, button in ipairs(NS_BUTTONS[keys]) do
@@ -828,12 +895,15 @@ function O.fromNoteskin(skin)
             local tags = {note = "NoteImage" .. i, head = "NoteImage" .. i .. "H", body = "NoteImage" .. i .. "L",
                 tail = "NoteImage" .. i .. "T", key = "KeyImage" .. i}
             for _, part in ipairs({"note", "head", "body", "tail", "key"}) do
-                local pic, borrowed = findPart(button, part)
+                local pic, borrowed = ns.find(button, part)
                 if pic then
                     local deg = (TURNS[part] and borrowed) and (rotate[button:lower()] or 0) or 0
                     local one = cut(pic, 0, deg)
                     if one then
                         sec[#sec + 1] = tags[part] .. ": " .. one.rel
+                        if SIZE_PARTS[part] and sizes[part] == nil and one.drawn > 0 then
+                            sizes[part] = one.drawn / O.UNIT
+                        end
                         if part == "key" and keyH == nil then keyH = O.UNIT * one.h / one.w end
                         local frames = pic.cols * pic.rows
                         if snapsOf[part] and frames > 1 then
@@ -863,9 +933,10 @@ function O.fromNoteskin(skin)
         ini[#ini + 1] = ""
     end
     if n == 0 then return nil, "no note pictures found in " .. skin end
+    ini[sizesAt] = "Sizes: " .. formatSizes(sizes)
     COMP.writeFile(rawDir .. "skin.ini", table.concat(ini, "\n"))
     FILEMAN:FlushDirCache(rawDir)
-    return O.importRaw(rawDir, name, true)
+    return O.importRaw(rawDir, name, false)
 end
 
 ---------------------------------------------------------------------------
@@ -1030,6 +1101,8 @@ function O.look(name, data, keys, col, down)
     local keyZoom = O.param(data, "keyScale")
     local keyOffset = O.param(data, "keyOffset")
     local st = c.strips or {}
+    local size = data.sizes or {}
+    keyZoom = keyZoom * (size.key or 1)
     -- receptors grow and shrink around the hit line: the point of the key
     -- picture that sits on it
     local keyV = 1
@@ -1046,8 +1119,8 @@ function O.look(name, data, keys, col, down)
         body = drawable(name, c.body, st.body), tail = drawable(name, c.tail, st.tail),
         key = pathOf(name, c.key), keyDown = pathOf(name, c.keyDown), hint = pathOf(name, c.hint),
         noteV = O.param(data, "anchor") == "center" and 0.5 or (down and 1 or 0),
-        noteZoom = O.param(data, "noteScale"),
-        bodyScale = O.param(data, "bodyScale"),
+        noteZoom = O.param(data, "noteScale") * (size.note or 1),
+        bodyScale = O.param(data, "bodyScale") * (size.body or 1),
         keyV = keyV,
         keyY = down and keyOffset or -keyOffset,
         keyZoom = keyZoom,
@@ -1071,9 +1144,11 @@ function O.part(name, data, keys, col, element, opts)
     local L = O.look(name, data, keys, col, down)
     if L == nil then return nil end
 
+    -- sized, not zoomed: the engine sets the zoom of the notes it draws
     local function notePic(d)
         return drawn(d, function(self)
-            self:valign(L.noteV):zoom(L.noteZoom)
+            self:valign(L.noteV)
+            if L.noteZoom ~= 1 then self:setsize(self:GetWidth() * L.noteZoom, self:GetHeight() * L.noteZoom) end
         end)
     end
 
@@ -1209,6 +1284,10 @@ local function migrate()
         local name = O.isOskNoteskin(n) and O.nameOfNoteskin(n)
         local data = name and O.load(name)
         if data and (data.version or 0) < O.DATA_VERSION then
+            -- copies made before version 7 were drawn one column wide
+            if data.base and data.sizes == nil and (data.version or 0) < 7 then
+                data.sizes = O.noteskinSizes(data.base)
+            end
             O.rebuild(name)
             changed = true
         end

@@ -1,7 +1,8 @@
 -- comp skin editor: the look of the notes and receptors, nothing else.
 -- Works on comp skins: comp's own ("Default") and editable copies of the
--- noteskins you have installed (made here; the noteskin itself is never
--- changed). Before a skin is first changed here it is backed up to
+-- noteskins you have installed. A noteskin is only shown as it is until you
+-- save a copy of it here; the copy is what you edit (the noteskin itself is
+-- never changed). Before a skin is first changed here it is backed up to
 -- Save/comp_skin_backups/. Playfield width is per key count and works with
 -- any skin.
 -- Up/Down row, Left/Right change, Enter choose/edit, Esc back; rows and the
@@ -18,7 +19,7 @@ local REBUILD_DELAY = 0.25 -- seconds after the last colour change
 
 local state = {
     row = 1,
-    skin = nil,      -- noteskin name being edited ("comp <name>")
+    skin = nil,      -- noteskin shown: a comp skin ("comp <name>") or an installed noteskin
     keys = 4,
     edit = nil,      -- colour being edited: {kind = "lane"|"snap", i = n}
     sources = {},    -- installed noteskins a comp skin can be made from
@@ -79,16 +80,41 @@ local function beforeEdit()
     end
 end
 
--- makes (or opens) the comp skin of the chosen installed noteskin
-local function editNoteskin(skin, preview)
+-- an installed noteskin (not a comp skin) is being shown: it can't be
+-- changed until a copy of it is saved
+local function viewingOriginal() return state.skin ~= nil and name() == nil end
+
+local function askName(question, initial, onOK)
+    SCREENMAN:AddNewScreenToTop("ScreenTextEntry")
+    SCREENMAN:GetTopScreen():Load({
+        Question = question,
+        MaxInputLength = 48,
+        InitialAnswer = initial,
+        OnOK = onOK,
+        Validate = function() return true, "" end,
+        OnCancel = function() end,
+    })
+end
+
+-- saves an editable copy of installed noteskin skin, under a name you give
+local function saveCopyOf(skin)
     if skin == nil then return end
-    local made, err = O.fromNoteskin(skin)
-    if made then
-        useSkin(made, preview)
-        MESSAGEMAN:Broadcast("CompOskChanged")
-    else
-        SCREENMAN:SystemMessage("Could not open " .. skin .. ": " .. tostring(err))
-    end
+    askName("Name for your copy of " .. skin .. " (it is saved next to your other noteskins)",
+        O.freeName(COMP.safeName(skin)), function(answer)
+            local made, err = O.fromNoteskin(skin, answer)
+            if made then
+                useSkin(made)
+                SCREENMAN:SystemMessage("Saved a copy: " .. O.nameOfNoteskin(made))
+            else
+                SCREENMAN:SystemMessage("Not saved: " .. tostring(err))
+            end
+            state.changed = true
+            MESSAGEMAN:Broadcast("CompOskChanged")
+        end)
+end
+
+local function needCopy()
+    SCREENMAN:SystemMessage(state.skin .. " is shown as installed: save a copy of it to edit it")
 end
 
 -- the preview draws the skin being edited without making it your skin:
@@ -106,6 +132,7 @@ local function markDirty() state.dirtyAt = GetTimeSinceStart() end
 local KINDS = {
     skin = {
         value = function()
+            if viewingOriginal() then return "< " .. state.skin .. " >   (as installed)" end
             local inUse = O.sameSkin(O.currentNoteskin(), state.skin)
             return "< " .. (name() or "-") .. " >" .. (inUse and "" or "   (Enter: use it)")
         end,
@@ -113,19 +140,22 @@ local KINDS = {
             local skins = O.installed()
             if #skins > 0 then useSkin(cycle(skins, state.skin, dir)) end
         end,
-        activate = function() if state.skin then useSkin(state.skin) end end,
+        activate = function() if state.skin and not viewingOriginal() then useSkin(state.skin) end end,
     },
     source = {
         value = function()
             local sk = state.sources[state.sourceIdx]
             if sk == nil then return "No noteskins found" end
-            return "< " .. sk .. " >   (Enter: " .. (O.madeFrom(sk) and "open it" or "edit it") .. ")"
+            return "< " .. sk .. " >   (Enter: save a copy to edit)"
         end,
+        -- shows the noteskin as it is; nothing is made
         change = function(_, dir)
             local n = #state.sources
-            if n > 0 then state.sourceIdx = (state.sourceIdx - 1 + dir) % n + 1 end
+            if n == 0 then return end
+            state.sourceIdx = (state.sourceIdx - 1 + dir) % n + 1
+            useSkin(state.sources[state.sourceIdx], true)
         end,
-        activate = function() editNoteskin(state.sources[state.sourceIdx]) end,
+        activate = function() saveCopyOf(state.sources[state.sourceIdx]) end,
     },
     keys = {
         value = function() return "< " .. state.keys .. "K >" end,
@@ -169,12 +199,8 @@ local KINDS = {
         value = function() return "Enter: name it" end,
         activate = function()
             if state.dirtyAt then O.rebuild(name()) state.dirtyAt = nil end
-            SCREENMAN:AddNewScreenToTop("ScreenTextEntry")
-            SCREENMAN:GetTopScreen():Load({
-                Question = "Name for the new skin (it is saved next to your other noteskins)",
-                MaxInputLength = 48,
-                InitialAnswer = name() .. " edit",
-                OnOK = function(answer)
+            askName("Name for the new skin (it is saved next to your other noteskins)",
+                O.freeName(name() .. " edit"), function(answer)
                     local skin, err = O.saveAs(name(), answer)
                     if skin then
                         useSkin(skin)
@@ -182,11 +208,9 @@ local KINDS = {
                     else
                         SCREENMAN:SystemMessage("Not saved: " .. tostring(err))
                     end
+                    state.changed = true
                     MESSAGEMAN:Broadcast("CompOskChanged")
-                end,
-                Validate = function() return true, "" end,
-                OnCancel = function() end,
-            })
+                end)
         end,
     },
     delete = {
@@ -260,13 +284,20 @@ local function isColor(r) return r.kind == "lane" or r.kind == "snap" end
 
 local function sameColor(a, b) return a and b and a.kind == b.kind and a.i == b.i end
 
+-- rows that work while an installed noteskin is only shown
+local FREE_ROWS = {skin = true, source = true, keys = true, playfield = true}
+
 local function change(r, dir)
     local k = KINDS[r.kind]
-    if k.change and name() then k.change(r, dir) end
+    if not k.change then return end
+    if name() or FREE_ROWS[r.kind] then k.change(r, dir) elseif viewingOriginal() then needCopy() end
 end
 
 local function activate(r)
-    if not name() and r.kind ~= "source" then return end
+    if not name() and not FREE_ROWS[r.kind] then
+        if viewingOriginal() and r.kind ~= "reset" then needCopy() end
+        return
+    end
     if isColor(r) then
         state.edit = {kind = r.kind, i = r.i}
         return
@@ -295,13 +326,13 @@ local t = Def.ActorFrame {
         local cur = O.currentNoteskin()
         local curName = O.nameOfNoteskin(cur)
         state.skin = curName and O.load(curName) and (O.PREFIX .. curName) or builtin or O.installed()[1]
-        -- you play with a noteskin that isn't a comp skin yet: open its
-        -- editable copy (shown; it becomes your skin once you change it)
+        -- you play with a noteskin that isn't a comp skin: show it as it
+        -- is (nothing is made until you save a copy)
         if not curName and cur then
             for i, sk in ipairs(state.sources) do
                 if O.sameSkin(sk, cur) then
                     state.sourceIdx = i
-                    editNoteskin(sk, true)
+                    useSkin(sk, true)
                 end
             end
         end
@@ -388,7 +419,7 @@ for i = 1, MAX_ROWS do
             sw:visible(k.color ~= nil):diffuse(color(hex or "#FFFFFF")):diffusealpha(hex and 1 or 0.12)
             local v = self:GetChild("Value")
             v:x(valueX + (k.color and px(40) or 0))
-            v:settext(name() == nil and r.kind ~= "source" and "-" or k.value(r))
+            v:settext(name() == nil and not FREE_ROWS[r.kind] and "-" or k.value(r))
         end,
         U.rect(0, 0, listW, rowH - px(5), U.SURFACE, "BG"),
         U.rect(0, 0, px(3), rowH - px(5), "accent", "Mark"),
@@ -420,9 +451,9 @@ local skinsFrame = Def.ActorFrame {
     Name = "Skins",
     RefreshCommand = function(self)
         local skins = O.installed()
-        local cur = 1
+        local cur = nil -- none while an installed noteskin is only shown
         for i, sk in ipairs(skins) do if O.sameSkin(sk, state.skin) then cur = i end end
-        local first = math.max(1, math.min(cur - math.floor(SKIN_ROWS / 2), #skins - SKIN_ROWS + 1))
+        local first = math.max(1, math.min((cur or 1) - math.floor(SKIN_ROWS / 2), #skins - SKIN_ROWS + 1))
         self:GetChild("Count"):settext(#skins .. (#skins == 1 and " skin" or " skins"))
         for i = 1, SKIN_ROWS do
             local sk = skins[first + i - 1]
@@ -502,6 +533,7 @@ t[#t + 1] = U.panel(pvX, pvY, pvW, pvH, "Preview")
 t[#t + 1] = U.text {name = "PvInfo", x = pvX + pvW - px(18), y = pvY + px(26), zoom = z(14), color = U.DIM, align = 1} .. {
     RefreshCommand = function(self)
         local d = data()
+        if d == nil and viewingOriginal() then self:settext(state.skin .. "  (as installed)") return end
         self:settext(d and (d.title .. (d.author ~= "" and ("  by " .. d.author) or "")) or "")
     end,
 }
