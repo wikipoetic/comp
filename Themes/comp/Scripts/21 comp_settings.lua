@@ -383,7 +383,7 @@ local function extraOptions()
             Name = "Skin Editor",
             DisplayName = "Skin Editor",
             Type = "Button",
-            Explanation = "Change how your notes and receptors look: receptor feedback, size or hide them, playfield width, and note colours per lane or per snap (8ths, 16ths, 32nds...). Import osu! skins (.osk) here too.",
+            Explanation = "Change how your notes and receptors look: receptor feedback, size or hide them, playfield width, and note colours per lane or per snap (8ths, 16ths, 32nds...). Opens the noteskin you play with as an editable copy (the original is never changed, and edited skins are backed up automatically).",
             Choices = {{Name = "Edit", ChosenFunction = function() openScreen("ScreenCompSkin") end}},
         },
         {

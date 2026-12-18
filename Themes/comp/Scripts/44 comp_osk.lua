@@ -1,19 +1,23 @@
--- comp: osu! skins (.osk) as comp skins.
+-- comp: comp skins, the skins the skin editor works on.
 --
--- Importing a skin:
---   1. CompOskUnpack (C++) unzips the .osk, or copies an osu! skin folder,
---      into Save/comp_osk/<name>/ (pictures and skin.ini, names lower case).
---   2. skin.ini is read here: the [Mania] section for each key count gives
---      the pictures per column (notes, long note head/body/tail, keys),
---      the hit position and column widths; osu!'s default file names fill
---      the gaps.
---   3. Every picture is copied into NoteSkins/<game>/osu! <name>/img/ with
+-- Making one from a noteskin you have installed (O.fromNoteskin):
+--   1. The noteskin's folder (and the noteskins it falls back on) is
+--      searched for the pictures of its notes, long note heads, bodies and
+--      ends, and receptors, per column. Sprite sheets give their first
+--      frame; notes that change colour by snap give one picture per snap.
+--      Arrows drawn for "Down" only are turned for the other columns as
+--      the noteskin's NoteSkin.lua turns them (its Rotate table).
+--   2. They are saved in Save/comp_osk/<name>/ with a skin.ini in osu!'s
+--      format, the same as comp's own skin. The original noteskin is never
+--      changed.
+--   3. Every picture is copied into NoteSkins/<game>/comp <name>/img/ with
 --      "(res 64xH)" in its name, so the game draws it one column (64 units)
---      wide, as osu! does. The hit judgements become a 1x6 judgment sheet in
---      Assets/Judgments.
+--      wide.
 --   4. A tiny NoteSkin.lua calls O.noteskin(), which builds each part of
 --      the noteskin from comp-skin.json. The skin editor changes that file;
 --      the next play (and the editor's preview) uses the new look at once.
+--      Before a skin is first changed in the editor, it is backed up to
+--      Save/comp_skin_backups/<name>/<time>/ (the last O.BACKUPS are kept).
 --   5. O.rebuild() paints the note colours: every note picture becomes a
 --      strip of 8 copies, one per snap (4th .. 64th+), each repainted in its
 --      colour (or left as it is). The engine picks the copy for each note
@@ -32,6 +36,8 @@ local O = COMP.osk
 O.PREFIX = "comp "
 O.UNIT = 64 -- one column in noteskin units
 O.RAW_DIR = "/Save/comp_osk/"
+O.BACKUP_DIR = "/Save/comp_skin_backups/"
+O.BACKUPS = 10 -- backups kept per skin
 O.KEYMODES = {4, 6, 7}
 O.GAME_OF_KEYS = {[4] = "dance", [6] = "dance", [7] = "kb7"}
 O.GAMES = {"dance", "kb7"}
@@ -80,6 +86,7 @@ O.PARAMS = {
     laneAlpha = 0,
     laneColor = "#000000",
     hitPosition = false, -- false: skin.ini's
+    tailAttached = false, -- long note end after the body (noteskins' bottom caps), not centred on its end
     skinJudgments = true,
 }
 
@@ -190,6 +197,13 @@ local function converter(rawDir, outDir)
     end
 end
 
+-- "note1-s" -> {"note1-s1.png", ... "note1-s8.png"} (those that exist)
+local function snapFiles(prefix, find)
+    local out = {}
+    for i = 1, 8 do out[i] = find(prefix .. i) end
+    return out[1] and out or nil
+end
+
 local function maniaSection(sections, keys)
     for _, s in ipairs(sections) do
         if s.name == "mania" and tonumber(s.values.keys) == keys then return s.values end
@@ -222,6 +236,9 @@ local function buildKeymode(sections, keys, find, convert)
             key = convert(find(m["keyimage" .. i]) or find("mania-key" .. sfx), O.UNIT),
             keyDown = convert(find(m["keyimage" .. i .. "d"]) or find("mania-key" .. sfx .. "D"), O.UNIT),
             hint = convert(hint, O.UNIT),
+            -- a noteskin's own picture per snap (raw files, for the strips)
+            noteSnaps = m["compnotesnaps" .. i] and snapFiles(m["compnotesnaps" .. i], find) or nil,
+            headSnaps = m["compheadsnaps" .. i] and snapFiles(m["compheadsnaps" .. i], find) or nil,
         }
         km.columns[c] = col
     end
@@ -296,9 +313,15 @@ end
 -- replace: import over the skin of the same name (comp's own skin);
 -- otherwise an existing skin is never overwritten: the new one gets "(2)"
 function O.import(path, replace)
-    if CompOskUnpack == nil then return nil, "this build of comp can't read osu! skins" end
+    if CompOskUnpack == nil then return nil, "this build of comp can't make skins" end
     local rawDir, name = CompOskUnpack(path, replace)
     if rawDir == nil then return nil, name end
+    return O.importRaw(rawDir, name, replace)
+end
+
+-- builds the comp skin from the pictures and skin.ini in rawDir
+-- (/Save/comp_osk/<rawName>/)
+function O.importRaw(rawDir, name, replace)
     local files = walk(rawDir, "", {}, 0)
     local find = resolver(files)
     local iniName
@@ -349,6 +372,9 @@ function O.import(path, replace)
     for _, s in ipairs(sections) do
         if s.name == "comp" then
             if s.values.colormode then data.params.colorMode = s.values.colormode end
+            if s.values.anchor then data.params.anchor = s.values.anchor end
+            if s.values.tail == "attached" then data.params.tailAttached = true end
+            if s.values.base then data.base = s.values.base end
         end
     end
     cache[name:lower()] = data
@@ -514,14 +540,19 @@ local function hash(s)
 end
 
 -- makes (or reuses) the strip of pic painted in colors; returns its record
-local function strip(name, data, pic, colors, width)
+local function strip(name, data, pic, colors, width, snaps)
     if pic == nil then return nil end
-    local key = pic.src .. "|" .. width .. "|" .. table.concat(colors, ",")
+    local sources
+    if snaps then
+        sources = {}
+        for i = 1, #colors do sources[i] = snaps[i] and (rawDirOf(name) .. snaps[i]) or "" end
+    end
+    local key = pic.src .. "|" .. width .. "|" .. table.concat(colors, ",") .. (sources and "|" .. table.concat(snaps, ",") or "")
     local id = hash(key)
     data.strips = data.strips or {}
     local rec = data.strips[id]
     if rec and FILEMAN:DoesFileExist(dirOf(name) .. rec.file) then return rec end
-    local file, w, h, sw, sh = CompOskStrip(rawDirOf(name) .. pic.src, dirOf(name) .. "img/strip_" .. id, colors, width)
+    local file, w, h, sw, sh = CompOskStrip(rawDirOf(name) .. pic.src, dirOf(name) .. "img/strip_" .. id, colors, width, sources)
     if not file then return nil end
     rec = {file = "img/" .. file, w = w, h = h, sw = sw, sh = sh, n = #colors}
     data.strips[id] = rec
@@ -540,8 +571,8 @@ function O.rebuild(name)
             local colors = noteColors(data, km, col)
             local body = {bodyColor(data, km, col)}
             c.strips = {
-                note = strip(name, data, c.note, colors, 0),
-                head = strip(name, data, c.head or c.note, colors, 0),
+                note = strip(name, data, c.note, colors, 0, c.noteSnaps),
+                head = strip(name, data, c.head or c.note, colors, 0, c.head and c.headSnaps or c.noteSnaps),
                 body = body[1] ~= "" and strip(name, data, c.body, body, O.UNIT) or nil,
                 tail = body[1] ~= "" and strip(name, data, c.tail, body, O.UNIT) or nil,
             }
@@ -654,6 +685,211 @@ function O.ensureBuiltin()
         O.rebuild(name)
     end
     return skin
+end
+
+---------------------------------------------------------------------------
+-- making a comp skin from an installed noteskin
+
+local NS_DIR = "/NoteSkins/dance/"
+
+-- the noteskins you have that a comp skin can be made from
+function O.noteskinsToEdit()
+    local out = {}
+    FILEMAN:FlushDirCache(NS_DIR)
+    for _, n in ipairs(FILEMAN:GetDirListing(NS_DIR, true, false)) do
+        if not O.isOskNoteskin(n) and n:lower() ~= "common"
+            and (FILEMAN:DoesFileExist(NS_DIR .. n .. "/metrics.ini") or FILEMAN:DoesFileExist(NS_DIR .. n .. "/NoteSkin.lua")) then
+            out[#out + 1] = n
+        end
+    end
+    table.sort(out, function(a, b) return a:lower() < b:lower() end)
+    return out
+end
+
+-- the comp skin made from noteskin skin, if there is one
+function O.madeFrom(skin)
+    for _, s in ipairs(O.installed()) do
+        local d = O.load(O.nameOfNoteskin(s) or "")
+        if d and d.base and d.base:lower() == skin:lower() then return s end
+    end
+    return nil
+end
+
+-- "_Down Tap Note 1x8 (doubleres).png" -> "down tap note", 1, 8
+local function pictureName(file)
+    local base = file:lower():match("^(.*)%.png$") or file:lower():match("^(.*)%.jpe?g$")
+    if base == nil then return nil end
+    base = base:gsub("%b()", "")
+    local cols, rows = 1, 1
+    local rest, c, r = base:match("^(.-)%s+(%d+)x(%d+)%s*$")
+    if rest then base, cols, rows = rest, tonumber(c), tonumber(r) end
+    base = trim(base:gsub("^_+", ""):gsub("%s+", " "))
+    return base, cols, rows
+end
+
+-- metrics.ini values (first one wins) and the noteskins it falls back on
+local function noteskinChain(skin)
+    local chain, metrics, rotate = {}, {}, nil
+    local seen = {}
+    local cur = skin
+    while cur and not seen[cur:lower()] and cur:lower() ~= "common" and #chain < 6 do
+        seen[cur:lower()] = true
+        local dir = NS_DIR .. cur .. "/"
+        FILEMAN:FlushDirCache(dir)
+        if #FILEMAN:GetDirListing(dir, false, false) == 0 then break end
+        chain[#chain + 1] = dir
+        for line in ((COMP.readFile(dir .. "metrics.ini") or "") .. "\n"):gmatch("([^\n]*)\n") do
+            local k, v = line:gsub("\r$", ""):match("^%s*([%w]+)%s*=%s*(.-)%s*$")
+            if k and metrics[k:lower()] == nil then metrics[k:lower()] = v end
+        end
+        if rotate == nil then
+            local lua = COMP.readFile(dir .. "NoteSkin.lua") or ""
+            local tbl = lua:match("[%.%s]Rotate%s*=%s*(%b{})")
+            if tbl then
+                rotate = {}
+                for b, deg in tbl:gmatch("(%w+)%s*=%s*(%-?[%d%.]+)") do rotate[b:lower()] = tonumber(deg) end
+            end
+        end
+        cur = metrics.fallbacknoteskin
+        metrics.fallbacknoteskin = nil
+    end
+    return chain, metrics, rotate or {}
+end
+
+-- which picture names a part may have, most specific first
+local PART_NAMES = {
+    note = {"tap note", "note", "arrow"},
+    head = {"hold head active", "hold head", "hold active"},
+    body = {"hold body active", "hold body"},
+    tail = {"hold bottomcap active", "hold bottomcap"},
+    key = {"receptor", "go receptor", "go receptor go"},
+}
+local TURNS = {note = true, head = true, key = true}
+-- the dance buttons of each key count (7K reuses them)
+local NS_BUTTONS = {
+    [4] = {"Left", "Down", "Up", "Right"},
+    [6] = {"Left", "UpLeft", "Down", "Up", "UpRight", "Right"},
+    [7] = {"Left", "Down", "Up", "Down", "Up", "Down", "Right"},
+}
+
+-- makes (or opens) the comp skin of installed noteskin skin. The noteskin
+-- itself is left as it is. Returns "comp <name>" or nil, error.
+function O.fromNoteskin(skin)
+    if CompOskCut == nil then return nil, "this build of comp can't read noteskins" end
+    local made = O.madeFrom(skin)
+    if made then return made end
+    local chain, metrics, rotate = noteskinChain(skin)
+    if #chain == 0 then return nil, "noteskin not found" end
+    local files = {} -- picture name -> {path, cols, rows}
+    for _, dir in ipairs(chain) do
+        FILEMAN:FlushDirCache(dir)
+        for _, f in ipairs(FILEMAN:GetDirListing(dir, false, false)) do
+            local n, c, r = pictureName(f)
+            if n and files[n] == nil then files[n] = {path = dir .. f, cols = c, rows = r} end
+        end
+    end
+    local snapsOf = {
+        note = (tonumber(metrics.tapnotenotecolortexturecoordspacingy) or 0) > 0,
+        head = (tonumber(metrics.holdheadnotecolortexturecoordspacingy) or 0) > 0,
+    }
+
+    local name = O.freeName(COMP.safeName(skin))
+    local rawDir = O.RAW_DIR .. name .. "/"
+    if CompOskRemoveDir then CompOskRemoveDir(O.RAW_DIR .. name) end
+
+    local made, n = {}, 0
+    -- saves frame of a picture, turned; returns its raw name and size
+    local function cut(pic, frame, deg)
+        local id = pic.path .. "|" .. frame .. "|" .. deg
+        if made[id] == nil then
+            n = n + 1
+            local rel = "p" .. n
+            local w, h = CompOskCut(pic.path, rawDir .. rel .. ".png", pic.cols, pic.rows, frame, deg)
+            made[id] = w and {rel = rel, w = w, h = h} or false
+        end
+        return made[id] or nil
+    end
+    local function findPart(button, part)
+        for _, b in ipairs({button:lower(), "down", ""}) do
+            for _, e in ipairs(PART_NAMES[part]) do
+                local pic = files[b == "" and e or (b .. " " .. e)]
+                if pic then return pic, b ~= button:lower() end
+            end
+        end
+        return nil
+    end
+
+    local ini = {"[General]", "Name: " .. name, "", "[comp]", "Anchor: center", "Tail: attached", "Base: " .. skin, ""}
+    for _, keys in ipairs(O.KEYMODES) do
+        local widths, sec, keyH = {}, {}, nil
+        for c, button in ipairs(NS_BUTTONS[keys]) do
+            local i = c - 1
+            widths[c] = O.UNIT
+            local tags = {note = "NoteImage" .. i, head = "NoteImage" .. i .. "H", body = "NoteImage" .. i .. "L",
+                tail = "NoteImage" .. i .. "T", key = "KeyImage" .. i}
+            for _, part in ipairs({"note", "head", "body", "tail", "key"}) do
+                local pic, borrowed = findPart(button, part)
+                if pic then
+                    local deg = (TURNS[part] and borrowed) and (rotate[button:lower()] or 0) or 0
+                    local one = cut(pic, 0, deg)
+                    if one then
+                        sec[#sec + 1] = tags[part] .. ": " .. one.rel
+                        if part == "key" and keyH == nil then keyH = O.UNIT * one.h / one.w end
+                        local frames = pic.cols * pic.rows
+                        if snapsOf[part] and frames > 1 then
+                            local list = {}
+                            for k = 1, 8 do
+                                local f = cut(pic, math.min(k, frames) - 1, deg)
+                                list[k] = f and f.rel or one.rel
+                            end
+                            -- the snap pictures go by a name of their own
+                            local prefix = "s" .. one.rel .. "-"
+                            for k = 1, 8 do
+                                CompOskCut(rawDir .. list[k] .. ".png", rawDir .. prefix .. k .. ".png", 1, 1, 0, 0)
+                            end
+                            sec[#sec + 1] = "Comp" .. (part == "note" and "Note" or "Head") .. "Snaps" .. i .. ": " .. prefix
+                        end
+                    end
+                end
+            end
+        end
+        -- receptors sit centred on the hit line, as in Etterna
+        local hp = math.floor(480 - (keyH or O.UNIT) / 2 + 0.5)
+        ini[#ini + 1] = "[Mania]"
+        ini[#ini + 1] = "Keys: " .. keys
+        ini[#ini + 1] = "ColumnWidth: " .. table.concat(widths, ",")
+        ini[#ini + 1] = "HitPosition: " .. hp
+        for _, l in ipairs(sec) do ini[#ini + 1] = l end
+        ini[#ini + 1] = ""
+    end
+    if n == 0 then return nil, "no note pictures found in " .. skin end
+    COMP.writeFile(rawDir .. "skin.ini", table.concat(ini, "\n"))
+    FILEMAN:FlushDirCache(rawDir)
+    return O.importRaw(rawDir, name, true)
+end
+
+---------------------------------------------------------------------------
+-- backups: a copy of a skin before the editor first changes it
+
+local function stamp()
+    return string.format("%04d-%02d-%02d %02d%02d%02d", Year(), MonthOfYear() + 1, DayOfMonth(), Hour(), Minute(), Second())
+end
+
+-- copies skin name (its comp-skin.json, pictures and raw pictures) to
+-- Save/comp_skin_backups/<name>/<time>/ and keeps the last O.BACKUPS.
+-- Returns the backup's folder or nil.
+function O.backup(name)
+    local data = O.load(name)
+    if not data or CompOskCopyDir == nil then return nil end
+    local root = O.BACKUP_DIR .. name .. "/"
+    local dir = root .. stamp() .. "/"
+    if not CompOskCopyDir(dirOf(name), dir .. "noteskin/") then return nil end
+    CompOskCopyDir(rawDirOf(name), dir .. "raw/")
+    FILEMAN:FlushDirCache(root)
+    local all = FILEMAN:GetDirListing(root, true, false)
+    table.sort(all)
+    for i = 1, #all - O.BACKUPS do CompOskRemoveDir(root .. all[i]) end
+    return dir
 end
 
 ---------------------------------------------------------------------------
@@ -821,6 +1057,7 @@ function O.look(name, data, keys, col, down)
         laneAlpha = O.param(data, "laneAlpha"),
         laneColor = color(O.param(data, "laneColor") or "#000000"),
         explosions = O.param(data, "explosions"),
+        tailAttached = O.param(data, "tailAttached"),
         lightN = light(km.lightN), lightL = light(km.lightL),
     }
 end
@@ -865,6 +1102,8 @@ function O.part(name, data, keys, col, element, opts)
         return Def.ActorFrame {
             drawn(L.tail, function(self)
                 self:zoomx(L.bodyScale):zoomy(down and -1 or 1)
+                -- a noteskin's bottom cap starts at the end, past the body
+                if L.tailAttached then self:valign(0) end
             end),
         }
     elseif element == "Receptor" then
@@ -904,6 +1143,7 @@ function O.part(name, data, keys, col, element, opts)
             end)
         end
         local flash = function(self)
+            if L.lightN == nil then return end
             local z = L.lightN.zoom
             self:finishtweening():diffusealpha(1):zoom(z * 1.05):decelerate(0.22):diffusealpha(0):zoom(z)
         end

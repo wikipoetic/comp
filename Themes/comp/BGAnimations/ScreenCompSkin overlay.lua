@@ -1,6 +1,9 @@
 -- comp skin editor: the look of the notes and receptors, nothing else.
--- Works on comp skins: comp's own ("Default") and osu! skins (.osk)
--- imported here. Playfield width is per key count and works with any skin.
+-- Works on comp skins: comp's own ("Default") and editable copies of the
+-- noteskins you have installed (made here; the noteskin itself is never
+-- changed). Before a skin is first changed here it is backed up to
+-- Save/comp_skin_backups/. Playfield width is per key count and works with
+-- any skin.
 -- Up/Down row, Left/Right change, Enter choose/edit, Esc back; rows and the
 -- colour picker can be clicked.
 
@@ -18,8 +21,10 @@ local state = {
     skin = nil,      -- noteskin name being edited ("comp <name>")
     keys = 4,
     edit = nil,      -- colour being edited: {kind = "lane"|"snap", i = n}
-    found = {},      -- importable skins found on this PC
-    importIdx = 1,
+    sources = {},    -- installed noteskins a comp skin can be made from
+    sourceIdx = 1,
+    backedUp = {},   -- skins backed up since the editor was opened
+    pendingApply = false, -- shown, not made your skin until it is changed
     dirtyAt = nil,   -- colours changed, strips not rebuilt yet
     confirmDelete = nil, -- skin waiting for a second Enter to be deleted
 }
@@ -51,35 +56,38 @@ local function onOff(v, on, off) return v and (on or "On") or (off or "Off") end
 ---------------------------------------------------------------------------
 -- rows: each kind says how it shows, changes and activates
 
-local function importChoices()
-    local out = {{label = "Choose a file...", pick = true}}
-    for _, f in ipairs(state.found) do
-        out[#out + 1] = {label = f.name .. "  (" .. f.where .. ")", path = f.path}
-    end
-    return out
-end
-
-local function useSkin(skin)
+local function useSkin(skin, preview)
     state.skin = skin
-    O.apply(skin)
+    state.pendingApply = preview and true or false
+    if not preview then O.apply(skin) end
     local modes = keyModes()
     if O.keymode(data(), state.keys) == nil then state.keys = modes[1] end
 end
 
-local function importSkin()
-    local choice = importChoices()[state.importIdx]
-    if choice == nil then return end
-    local path = choice.path
-    if choice.pick then
-        path = CompOskPick and CompOskPick()
-        if path == nil then return end
+-- before the first change to a skin: back it up, and make it your skin if
+-- it was only being shown
+local function beforeEdit()
+    local n = name()
+    if n == nil then return end
+    if not state.backedUp[n:lower()] then
+        state.backedUp[n:lower()] = true
+        if not O.backup(n) then SCREENMAN:SystemMessage("Could not back up " .. n) end
     end
-    local skin, err = O.import(path)
-    if skin then
-        useSkin(skin)
-        SCREENMAN:SystemMessage("Imported " .. skin)
+    if state.pendingApply then
+        state.pendingApply = false
+        O.apply(state.skin)
+    end
+end
+
+-- makes (or opens) the comp skin of the chosen installed noteskin
+local function editNoteskin(skin, preview)
+    if skin == nil then return end
+    local made, err = O.fromNoteskin(skin)
+    if made then
+        useSkin(made, preview)
+        MESSAGEMAN:Broadcast("CompOskChanged")
     else
-        SCREENMAN:SystemMessage("Could not import that skin: " .. tostring(err))
+        SCREENMAN:SystemMessage("Could not open " .. skin .. ": " .. tostring(err))
     end
 end
 
@@ -107,16 +115,17 @@ local KINDS = {
         end,
         activate = function() if state.skin then useSkin(state.skin) end end,
     },
-    import = {
+    source = {
         value = function()
-            local c = importChoices()[state.importIdx]
-            return "< " .. (c and c.label or "-") .. " >"
+            local sk = state.sources[state.sourceIdx]
+            if sk == nil then return "No noteskins found" end
+            return "< " .. sk .. " >   (Enter: " .. (O.madeFrom(sk) and "open it" or "edit it") .. ")"
         end,
         change = function(_, dir)
-            local n = #importChoices()
-            state.importIdx = (state.importIdx - 1 + dir) % n + 1
+            local n = #state.sources
+            if n > 0 then state.sourceIdx = (state.sourceIdx - 1 + dir) % n + 1 end
         end,
-        activate = importSkin,
+        activate = function() editNoteskin(state.sources[state.sourceIdx]) end,
     },
     keys = {
         value = function() return "< " .. state.keys .. "K >" end,
@@ -124,11 +133,12 @@ local KINDS = {
     },
     toggle = {
         value = function(r) return onOff(param(r.param), r.on, r.off) end,
-        change = function(r) O.setParam(name(), r.param, not param(r.param)) end,
+        change = function(r) beforeEdit() O.setParam(name(), r.param, not param(r.param)) end,
     },
     number = {
         value = function(r) return "< " .. pct(param(r.param)) .. " >" end,
         change = function(r, dir)
+            beforeEdit()
             local v = math.floor((param(r.param) + dir * r.step) * 100 + 0.5) / 100
             O.setParam(name(), r.param, math.max(r.min, math.min(r.max, v)))
         end,
@@ -140,6 +150,7 @@ local KINDS = {
     mode = {
         value = function() return "< " .. O.COLOR_MODE_NAMES[O.colorMode(data())] .. " >" end,
         change = function(_, dir)
+            beforeEdit()
             O.setColorMode(name(), cycle(O.COLOR_MODES, O.colorMode(data()), dir))
             markDirty()
         end,
@@ -147,12 +158,12 @@ local KINDS = {
     lane = {
         color = function(r) return O.laneColor(data(), state.keys, r.i) end,
         value = function(r) return O.laneColor(data(), state.keys, r.i) or "The skin's own" end,
-        set = function(r, hex) O.setLaneColor(name(), state.keys, r.i, hex) end,
+        set = function(r, hex) beforeEdit() O.setLaneColor(name(), state.keys, r.i, hex) end,
     },
     snap = {
         color = function(r) return O.snapColor(data(), r.i) end,
         value = function(r) return O.snapColor(data(), r.i) or "The skin's own" end,
-        set = function(r, hex) O.setSnapColor(name(), r.i, hex) end,
+        set = function(r, hex) beforeEdit() O.setSnapColor(name(), r.i, hex) end,
     },
     saveas = {
         value = function() return "Enter: name it" end,
@@ -208,6 +219,7 @@ local KINDS = {
     reset = {
         value = function() return "" end,
         activate = function()
+            beforeEdit()
             O.resetColors(name())
             state.edit = nil
             markDirty()
@@ -217,7 +229,7 @@ local KINDS = {
 
 local BASE_ROWS = {
     {kind = "skin", label = "Skin"},
-    {kind = "import", label = "Import an osu! skin"},
+    {kind = "source", label = "Edit one of your noteskins"},
     {kind = "keys", label = "Key count"},
     {kind = "toggle", param = "receptorFeedback", label = "Receptor feedback"},
     {kind = "toggle", param = "showKeys", label = "Receptors", on = "Shown", off = "Hidden"},
@@ -254,7 +266,7 @@ local function change(r, dir)
 end
 
 local function activate(r)
-    if not name() and r.kind ~= "import" then return end
+    if not name() and r.kind ~= "source" then return end
     if isColor(r) then
         state.edit = {kind = r.kind, i = r.i}
         return
@@ -278,11 +290,21 @@ end
 local t = Def.ActorFrame {
     Name = "CompSkin",
     BeginCommand = function(self)
-        state.found = CompOskFind and CompOskFind() or {}
         local builtin = O.ensureBuiltin()
+        state.sources = O.noteskinsToEdit()
         local cur = O.currentNoteskin()
         local curName = O.nameOfNoteskin(cur)
         state.skin = curName and O.load(curName) and (O.PREFIX .. curName) or builtin or O.installed()[1]
+        -- you play with a noteskin that isn't a comp skin yet: open its
+        -- editable copy (shown; it becomes your skin once you change it)
+        if not curName and cur then
+            for i, sk in ipairs(state.sources) do
+                if O.sameSkin(sk, cur) then
+                    state.sourceIdx = i
+                    editNoteskin(sk, true)
+                end
+            end
+        end
         state.keys = keyModes()[1]
         self:SetUpdateFunction(function()
             if state.dirtyAt and GetTimeSinceStart() - state.dirtyAt > REBUILD_DELAY then
@@ -366,7 +388,7 @@ for i = 1, MAX_ROWS do
             sw:visible(k.color ~= nil):diffuse(color(hex or "#FFFFFF")):diffusealpha(hex and 1 or 0.12)
             local v = self:GetChild("Value")
             v:x(valueX + (k.color and px(40) or 0))
-            v:settext(name() == nil and r.kind ~= "import" and "-" or k.value(r))
+            v:settext(name() == nil and r.kind ~= "source" and "-" or k.value(r))
         end,
         U.rect(0, 0, listW, rowH - px(5), U.SURFACE, "BG"),
         U.rect(0, 0, px(3), rowH - px(5), "accent", "Mark"),

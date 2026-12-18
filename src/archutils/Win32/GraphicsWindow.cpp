@@ -337,15 +337,10 @@ GraphicsWindow::CreateGraphicsWindow(const VideoModeParams& p,
 	}
 
 	// Update the window title.
-	do {
-		if (m_bWideWindowClass) {
-			if (SetWindowText(g_hWndMain,
-							  ConvertUTF8ToACP(p.sWindowTitle).c_str()))
-				break;
-		}
-
+	// comp: set as Unicode, so the dash in "comp - until failure" keeps its dash on
+	// any code page
+	if (!SetWindowTextW(g_hWndMain, StringToWString(p.sWindowTitle).c_str()))
 		SetWindowTextA(g_hWndMain, ConvertUTF8ToACP(p.sWindowTitle).c_str());
-	} while (0);
 
 	// Update the window icon.
 	if (g_hIcon != nullptr) {

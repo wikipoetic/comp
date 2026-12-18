@@ -120,7 +120,8 @@ LoadingWindow_Win32::WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
 						STM_SETIMAGE,
 						(WPARAM)IMAGE_BITMAP,
 						(LPARAM)(HANDLE)g_hBitmap);
-			SetWindowTextA(hWnd, Core::AppInfo::APP_TITLE);
+			// the dialog is an ANSI window: give it the title in its code page
+			SetWindowTextA(hWnd, ConvertUTF8ToACP("comp \xE2\x80\x94 until failure").c_str());
 			break;
 
 		case WM_DESTROY:

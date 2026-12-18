@@ -1,34 +1,34 @@
-/* comp: osu! skins (.osk) as comp skins.
+/* comp: comp skins, made from comp's own skin or from an installed noteskin.
  *
  * The C++ side only moves files and reads pictures. The theme (Scripts/
- * 44 comp_osk.lua) reads skin.ini and builds a noteskin from the pictures.
+ * 44 comp_osk.lua) works out which pictures a noteskin uses and builds a
+ * comp skin from them.
  *
  * Lua:
- *   CompOskFind() -> {{path, name, kind = "osk"|"folder", where}, ...}
- *       .osk/.zip files and skin folders in comp's Skins folder, Downloads,
- *       osu!lazer's exports and osu! (stable)'s Skins folder
- *   CompOskPick() -> path or nil
- *       system file picker for a .osk/.zip or a skin folder's skin.ini
- *   CompOskUnpack(path, replace) -> "/Save/comp_osk/<name>/", name | nil, err
- *       unzips a .osk (or copies a skin folder) into a new folder (or over
- *       the old one with replace); pictures and .ini only,
- *       every name lower case, a single top folder stripped
+ *   CompOskUnpack(gameDir, replace) -> "/Save/comp_osk/<name>/", name | nil, err
+ *       copies a skin folder (comp's own skin) into a new folder (or over
+ *       the old one with replace); pictures and .ini only, names lower case
+ *   CompOskCut(src, dst, cols, rows, frame, degrees) -> w, h | nil
+ *       one frame of a CxR sprite sheet, turned clockwise by a multiple of
+ *       90 degrees, saved as a picture in /Save/comp_osk/
  *   CompOskImage(src, dstNoExt, width) -> file name, w, h | nil
  *       copies a picture next to dstNoExt; width > 0 adds "(res WxH)" so
  *       the game draws it width units wide whatever its pixel size
  *   CompOskSheet(dst, {src, ...}) -> true | nil
  *       stacks pictures into one 1xN sprite sheet (judgment images)
- *   CompOskStrip(src, dstNoExt, {colour, ...}, width) -> file, w, h, sw, sh
- *       a picture repainted once per colour (the skin editor's note colours)
+ *   CompOskStrip(src, dstNoExt, {colour, ...}, width[, {src, ...}])
+ *       -> file, w, h, sw, sh
+ *       a picture repainted once per colour (the skin editor's note colours);
+ *       the optional list gives each copy its own picture (a noteskin's
+ *       own snap colours)
  *   CompOskCopyDir(srcGame, dstGame) -> true | nil
- *       copies a skin folder ("Save as a new skin")
+ *       copies a skin folder ("Save as a new skin", backups)
  *   CompOskRemove(gamePath) -> true | nil
  *       deletes a picture in a comp skin's img folder (old colour strips)
  *   CompOskRemoveDir(gamePath) -> true | nil
- *       deletes a comp skin's folder or its raw pictures (deleting a skin)
+ *       deletes a comp skin's folder, its raw pictures or an old backup
  *
- * Paths given by Lua are game paths ("/Save/..."), except the source of
- * CompOskUnpack, which is a path on disk. */
+ * Paths given by Lua are game paths ("/Save/..."). */
 
 #include "Etterna/Globals/global.h"
 
@@ -37,8 +37,6 @@
 #include "RageUtil/File/RageFileManager.h"
 
 #include "RageUtil/File/RageFile.h"
-#include "RageUtil/File/RageFileDriverMemory.h"
-#include "RageUtil/File/RageFileDriverZip.h"
 #include <stb/stb_image.h>
 #include <stb/stb_image_write.h>
 
@@ -50,19 +48,6 @@
 #include <fstream>
 #include <string>
 #include <vector>
-
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#include <commdlg.h>
-#include "archutils/Win32/GraphicsWindow.h"
-#pragma comment(lib, "comdlg32.lib")
-#endif
 
 namespace fs = std::filesystem;
 
@@ -171,97 +156,6 @@ SafeFolderName(std::string name) -> std::string
 	return name.empty() ? "skin" : name;
 }
 
-// the folder every name sits in, when there is exactly one ("Skin/x.png")
-auto
-CommonTopFolder(const std::vector<std::string>& names) -> std::string
-{
-	std::string top;
-	for (const auto& n : names) {
-		const auto slash = n.find('/');
-		if (slash == std::string::npos)
-			return "";
-		const auto first = n.substr(0, slash + 1);
-		if (top.empty())
-			top = first;
-		else if (top != first)
-			return "";
-	}
-	return top;
-}
-
-// every file in a zip, recursively ("/a/b.png")
-void
-ZipFiles(RageFileDriverZip& zip, const std::string& dir,
-		 std::vector<std::string>& out, int depth)
-{
-	std::vector<std::string> list;
-	zip.GetDirListing(dir + "*", list, ONLY_FILE, true);
-	out.insert(out.end(), list.begin(), list.end());
-	if (depth >= 4)
-		return;
-	list.clear();
-	zip.GetDirListing(dir + "*", list, ONLY_DIR, true);
-	for (const auto& d : list)
-		ZipFiles(zip, d + "/", out, depth + 1);
-}
-
-auto
-Unzip(const fs::path& src, const fs::path& dst, std::string& err) -> bool
-{
-	std::vector<unsigned char> bytes;
-	if (!ReadBytes(src, bytes)) {
-		err = "could not read the file";
-		return false;
-	}
-	// the game's own zip reader, over the file in memory
-	auto* mem = new RageFileObjMem;
-	mem->PutString(std::string(bytes.begin(), bytes.end()));
-	bytes.clear();
-	bool ok = true;
-	{
-		RageFileDriverZip zip;
-		if (!zip.Load(mem)) {
-			err = "not a zip file";
-			ok = false;
-		} else {
-			std::vector<std::string> all;
-			ZipFiles(zip, "/", all, 0);
-			std::vector<std::string> names, rels;
-			for (const auto& n : all) {
-				const auto rel = SafeRelative(n.substr(n.find_first_not_of('/')));
-				const auto* info = zip.GetFileInfo(n);
-				if (rel.empty() || !WantedFile(rel) || info == nullptr ||
-					static_cast<std::uintmax_t>(info->m_iUncompressedSize) >
-					  MAX_FILE)
-					continue;
-				names.push_back(n);
-				rels.push_back(rel);
-			}
-			const auto top = CommonTopFolder(rels);
-			std::uintmax_t total = 0;
-			for (size_t i = 0; i < names.size() && ok; ++i) {
-				int e = 0;
-				auto* f = zip.Open(names[i], RageFile::READ, e);
-				if (f == nullptr)
-					continue;
-				std::string data;
-				f->Read(data, -1);
-				delete f;
-				total += data.size();
-				if (total > MAX_TOTAL) {
-					err = "the skin is too large";
-					ok = false;
-					break;
-				}
-				WriteBytes(dst / fs::u8path(rels[i].substr(top.size())),
-						   data.data(), data.size());
-			}
-		}
-	}
-	delete mem;
-	return ok;
-}
-
 auto
 CopyFolder(const fs::path& src, const fs::path& dst, std::string& err) -> bool
 {
@@ -292,125 +186,23 @@ CopyFolder(const fs::path& src, const fs::path& dst, std::string& err) -> bool
 	return true;
 }
 
-#ifdef _WIN32
-auto
-EnvPath(const wchar_t* name) -> fs::path
-{
-	const wchar_t* v = _wgetenv(name);
-	return v ? fs::path(v) : fs::path();
-}
-#endif
-
-struct Found
-{
-	std::string path, name, kind, where;
-};
-
-void
-Scan(const fs::path& dir, const char* where, bool folders,
-	 std::vector<Found>& out)
-{
-	std::error_code ec;
-	if (dir.empty() || !fs::is_directory(dir, ec))
-		return;
-	for (auto it = fs::directory_iterator(dir, ec);
-		 !ec && it != fs::directory_iterator();
-		 it.increment(ec)) {
-		const auto& p = it->path();
-		if (it->is_regular_file(ec)) {
-			const auto ext = Lower(Utf8(p.extension()));
-			if (ext == ".osk" || (ext == ".zip" && folders))
-				out.push_back({ Utf8(p), Utf8(p.stem()), "osk", where });
-		} else if (folders && it->is_directory(ec) &&
-				   fs::exists(p / "skin.ini", ec)) {
-			out.push_back({ Utf8(p), Utf8(p.filename()), "folder", where });
-		}
-	}
-}
-
 } // namespace
-
-static int
-LuaFunc_CompOskFind(lua_State* L)
-{
-	std::vector<Found> found;
-	std::error_code ec;
-	const auto own = NativePath("/Skins/");
-	fs::create_directories(own, ec);
-	Scan(own, "Skins folder", true, found);
-#ifdef _WIN32
-	Scan(EnvPath(L"USERPROFILE") / "Downloads", "Downloads", false, found);
-	Scan(EnvPath(L"APPDATA") / "osu" / "exports", "osu!lazer exports", false,
-		 found);
-	Scan(EnvPath(L"LOCALAPPDATA") / "osu!" / "Skins", "osu!", true, found);
-#endif
-	lua_newtable(L);
-	int i = 0;
-	for (const auto& f : found) {
-		lua_newtable(L);
-		lua_pushstring(L, f.path.c_str());
-		lua_setfield(L, -2, "path");
-		lua_pushstring(L, f.name.c_str());
-		lua_setfield(L, -2, "name");
-		lua_pushstring(L, f.kind.c_str());
-		lua_setfield(L, -2, "kind");
-		lua_pushstring(L, f.where.c_str());
-		lua_setfield(L, -2, "where");
-		lua_rawseti(L, -2, ++i);
-	}
-	return 1;
-}
-
-static int
-LuaFunc_CompOskPick(lua_State* L)
-{
-#ifdef _WIN32
-	wchar_t file[MAX_PATH * 4] = {};
-	OPENFILENAMEW ofn{};
-	ofn.lStructSize = sizeof(ofn);
-	ofn.hwndOwner = GraphicsWindow::GetHwnd();
-	ofn.lpstrFilter =
-	  L"osu! skins (*.osk, *.zip, skin.ini)\0*.osk;*.zip;skin.ini\0";
-	ofn.lpstrFile = file;
-	ofn.nMaxFile = static_cast<DWORD>(std::size(file));
-	ofn.lpstrTitle = L"Choose an osu! skin (.osk, or skin.ini in a skin folder)";
-	ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR |
-				OFN_HIDEREADONLY | OFN_EXPLORER;
-	const auto picked = GetOpenFileNameW(&ofn) != 0;
-	if (auto* hwnd = GraphicsWindow::GetHwnd()) {
-		ShowWindow(hwnd, SW_RESTORE);
-		SetForegroundWindow(hwnd);
-	}
-	if (picked) {
-		lua_pushstring(L, Utf8(fs::path(file)).c_str());
-		return 1;
-	}
-#endif
-	lua_pushnil(L);
-	return 1;
-}
 
 static int
 LuaFunc_CompOskUnpack(lua_State* L)
 {
 	const std::string arg = SArg(1);
-	// a game path ("/Themes/...") for skins that come with comp
-	auto src = !arg.empty() && arg[0] == '/' ? NativePath(arg) : fs::u8path(arg);
+	const auto src = NativePath(arg);
 	std::error_code ec;
-	// a skin.ini picked in a folder means that folder
-	if (Lower(Utf8(src.filename())) == "skin.ini")
-		src = src.parent_path();
-	const bool folder = fs::is_directory(src, ec);
-	if (!folder && !fs::is_regular_file(src, ec)) {
+	if (arg.empty() || arg[0] != '/' || !fs::is_directory(src, ec)) {
 		lua_pushnil(L);
-		lua_pushstring(L, "file not found");
+		lua_pushstring(L, "folder not found");
 		return 2;
 	}
-	// replace: unpack over a folder of the same name (comp's own skin);
-	// otherwise a new folder, "name (2)" etc., so other skins stay intact
+	// replace: over a folder of the same name (comp's own skin); otherwise
+	// a new folder, "name (2)" etc., so other skins stay intact
 	const bool replace = lua_toboolean(L, 2) != 0;
-	const auto base =
-	  SafeFolderName(Utf8(folder ? src.filename() : src.stem()));
+	const auto base = SafeFolderName(Utf8(src.filename()));
 	auto name = base;
 	for (int n = 2; !replace && fs::exists(NativePath("/Save/comp_osk/" + name + "/"), ec) && n < 1000; ++n)
 		name = base + " (" + std::to_string(n) + ")";
@@ -419,15 +211,14 @@ LuaFunc_CompOskUnpack(lua_State* L)
 	fs::remove_all(dst, ec);
 	fs::create_directories(dst, ec);
 	std::string err;
-	const bool ok = folder ? CopyFolder(src, dst, err) : Unzip(src, dst, err);
+	const bool ok = CopyFolder(src, dst, err);
 	FILEMAN->FlushDirCache(gameDir);
 	if (!ok) {
-		Locator::getLogger()->warn("comp: osu! skin {}: {}", Utf8(src), err);
+		Locator::getLogger()->warn("comp: skin {}: {}", arg, err);
 		lua_pushnil(L);
 		lua_pushstring(L, err.c_str());
 		return 2;
 	}
-	Locator::getLogger()->info("comp: unpacked osu! skin {}", Utf8(src));
 	lua_pushstring(L, gameDir.c_str());
 	lua_pushstring(L, name.c_str());
 	return 2;
@@ -618,13 +409,28 @@ LuaFunc_CompOskStrip(lua_State* L)
 	const int sh = n > 1 ? NextPow2(h * n) : h;
 	const int slot = sh / n;
 	std::vector<unsigned char> sheet(static_cast<size_t>(sw) * sh * 4, 0);
+	const bool perCopy = lua_istable(L, 5);
 	for (int i = 0; i < n; ++i) {
 		lua_rawgeti(L, 3, i + 1);
 		unsigned char rgb[3];
 		const bool tint = ParseHex(lua_tostring(L, -1), rgb);
 		lua_pop(L, 1);
+		// this copy's own picture, when it has one of the same size
+		const unsigned char* from = px;
+		unsigned char* own = nullptr;
+		if (perCopy) {
+			lua_rawgeti(L, 5, i + 1);
+			const char* s = lua_tostring(L, -1);
+			lua_pop(L, 1);
+			std::vector<unsigned char> b;
+			int ow = 0, oh = 0, oc = 0;
+			if (s != nullptr && *s != '\0' && ReadBytes(NativePath(s), b) && !b.empty())
+				own = stbi_load_from_memory(b.data(), static_cast<int>(b.size()), &ow, &oh, &oc, 4);
+			if (own != nullptr && ow == w && oh == h)
+				from = own;
+		}
 		for (int y = 0; y < h; ++y) {
-			const auto* in = px + static_cast<size_t>(y) * w * 4;
+			const auto* in = from + static_cast<size_t>(y) * w * 4;
 			auto* out = sheet.data() + (static_cast<size_t>(i * slot + y) * sw) * 4;
 			if (!tint) {
 				std::copy_n(in, static_cast<size_t>(w) * 4, out);
@@ -638,6 +444,8 @@ LuaFunc_CompOskStrip(lua_State* L)
 				out[3] = in[3];
 			}
 		}
+		if (own != nullptr)
+			stbi_image_free(own);
 	}
 	stbi_image_free(px);
 
@@ -660,6 +468,58 @@ LuaFunc_CompOskStrip(lua_State* L)
 	return 5;
 }
 
+/* CompOskCut(src, dst, cols, rows, frame, degrees) -> w, h | nil
+ * frame (0-based, left to right, top to bottom) of a cols x rows sprite
+ * sheet, turned clockwise by degrees (rounded to a multiple of 90), saved
+ * as a PNG at dst, which must be in /Save/comp_osk/ */
+static int
+LuaFunc_CompOskCut(lua_State* L)
+{
+	const auto src = NativePath(SArg(1));
+	const std::string dst = SArg(2);
+	const int cols = std::max(1, static_cast<int>(luaL_optinteger(L, 3, 1)));
+	const int rows = std::max(1, static_cast<int>(luaL_optinteger(L, 4, 1)));
+	const int frame = std::max(0, static_cast<int>(luaL_optinteger(L, 5, 0))) % (cols * rows);
+	const int turns = ((static_cast<int>(std::lround(luaL_optnumber(L, 6, 0) / 90.0)) % 4) + 4) % 4;
+	const auto lower = Lower(dst);
+	std::vector<unsigned char> bytes;
+	int w = 0, h = 0, comp = 0;
+	unsigned char* px = nullptr;
+	if (lower.rfind("/save/comp_osk/", 0) == 0 && lower.find("..") == std::string::npos &&
+		ReadBytes(src, bytes) && !bytes.empty())
+		px = stbi_load_from_memory(bytes.data(), static_cast<int>(bytes.size()), &w, &h, &comp, 4);
+	const int fw = w / cols, fh = h / rows;
+	if (px == nullptr || fw <= 0 || fh <= 0) {
+		if (px != nullptr)
+			stbi_image_free(px);
+		lua_pushnil(L);
+		return 1;
+	}
+	const int fx = (frame % cols) * fw, fy = (frame / cols) * fh;
+	const int ow = turns % 2 ? fh : fw, oh = turns % 2 ? fw : fh;
+	std::vector<unsigned char> out(static_cast<size_t>(ow) * oh * 4);
+	for (int y = 0; y < oh; ++y)
+		for (int x = 0; x < ow; ++x) {
+			int sx = x, sy = y; // in the frame
+			switch (turns) {
+				case 1: sx = y; sy = fh - 1 - x; break;
+				case 2: sx = fw - 1 - x; sy = fh - 1 - y; break;
+				case 3: sx = fw - 1 - y; sy = x; break;
+				default: break;
+			}
+			std::copy_n(px + (static_cast<size_t>(fy + sy) * w + fx + sx) * 4, 4,
+						out.data() + (static_cast<size_t>(y) * ow + x) * 4);
+		}
+	stbi_image_free(px);
+	if (!WritePng(dst, ow, oh, out)) {
+		lua_pushnil(L);
+		return 1;
+	}
+	lua_pushinteger(L, ow);
+	lua_pushinteger(L, oh);
+	return 2;
+}
+
 /* CompOskCopyDir(srcGame, dstGame) -> true | nil
  * copies a skin folder (raw pictures in /Save/comp_osk/ or a comp skin's
  * folder in /NoteSkins/) to a new place under the same root */
@@ -669,7 +529,8 @@ LuaFunc_CompOskCopyDir(lua_State* L)
 	const std::string from = SArg(1), to = SArg(2);
 	auto ok = [](const std::string& p) {
 		const auto l = Lower(p);
-		return (l.rfind("/save/comp_osk/", 0) == 0 || l.rfind("/noteskins/", 0) == 0) &&
+		return (l.rfind("/save/comp_osk/", 0) == 0 || l.rfind("/noteskins/", 0) == 0 ||
+				l.rfind("/save/comp_skin_backups/", 0) == 0) &&
 			   l.find("..") == std::string::npos;
 	};
 	std::error_code ec;
@@ -738,7 +599,11 @@ LuaFunc_CompOskRemoveDir(lua_State* L)
 					  fs::is_regular_file(dir / "comp-skin.json", ec);
 	const bool raw = parts.size() == 3 && parts[0] == "save" &&
 					 parts[1] == "comp_osk" && !parts[2].empty();
-	if (lower.find("..") != std::string::npos || !(skin || raw) ||
+	// an old backup: /Save/comp_skin_backups/<skin>/<time>
+	const bool backup = parts.size() == 4 && parts[0] == "save" &&
+						parts[1] == "comp_skin_backups" && !parts[2].empty() &&
+						!parts[3].empty();
+	if (lower.find("..") != std::string::npos || !(skin || raw || backup) ||
 		!fs::is_directory(dir, ec) || fs::remove_all(dir, ec) == 0 || ec) {
 		lua_pushnil(L);
 		return 1;
@@ -755,8 +620,7 @@ LuaFunc_Register_CompOsk(lua_State* L)
 	lua_register(L, "CompOskRemove", LuaFunc_CompOskRemove);
 	lua_register(L, "CompOskRemoveDir", LuaFunc_CompOskRemoveDir);
 	lua_register(L, "CompOskCopyDir", LuaFunc_CompOskCopyDir);
-	lua_register(L, "CompOskFind", LuaFunc_CompOskFind);
-	lua_register(L, "CompOskPick", LuaFunc_CompOskPick);
+	lua_register(L, "CompOskCut", LuaFunc_CompOskCut);
 	lua_register(L, "CompOskUnpack", LuaFunc_CompOskUnpack);
 	lua_register(L, "CompOskImage", LuaFunc_CompOskImage);
 	lua_register(L, "CompOskSheet", LuaFunc_CompOskSheet);
