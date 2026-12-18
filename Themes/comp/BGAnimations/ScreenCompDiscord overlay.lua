@@ -9,7 +9,7 @@ local headerH = H * 0.09
 local listX, listW = pad, W * 0.5
 local cardX = listX + listW + pad * 2
 local cardW = W - cardX - pad
-local rowH = H * 0.047
+local rowH = H * 0.042
 local textZoom = 0.5
 local smallZoom = 0.38
 
@@ -21,6 +21,8 @@ local function ctx() return DC.CONTEXTS[state.context].id end
 -- the rows of the list
 local rows = {}
 rows[#rows + 1] = {kind = "preset", label = "Preset"}
+rows[#rows + 1] = {kind = "savepreset", label = "Save as preset"}
+rows[#rows + 1] = {kind = "deletepreset", label = "Delete preset"}
 rows[#rows + 1] = {kind = "context", label = "Showing"}
 rows[#rows + 1] = {kind = "template", line = "details", label = "Line 1"}
 rows[#rows + 1] = {kind = "template", line = "state", label = "Line 2"}
@@ -34,7 +36,14 @@ rows[#rows + 1] = {kind = "reset", label = "Reset to defaults"}
 local function rowValue(r)
     if r.kind == "preset" then
         local n = DC.presetName()
-        return "< " .. (n ~= "" and n or "Custom") .. " >"
+        if n == "" then n = "Custom (not saved)" elseif DC.isUserPreset(n) then n = n .. "  (yours)" end
+        return "< " .. n .. " >"
+    end
+    if r.kind == "savepreset" then
+        return DC.isUserPreset(DC.presetName()) and "Update \"" .. DC.presetName() .. "\" or save as new" or "Name it and keep it"
+    end
+    if r.kind == "deletepreset" then
+        return DC.isUserPreset(DC.presetName()) and "Delete \"" .. DC.presetName() .. "\"" or "(pick one of your presets first)"
     end
     if r.kind == "context" then return "< " .. DC.CONTEXTS[state.context].name .. " >" end
     if r.kind == "template" then return DC.template(ctx(), r.line) end
@@ -47,7 +56,7 @@ local function rowValue(r)
     return ""
 end
 
-local function prompt(question, current, onOK)
+local function prompt(question, current, onOK, validate)
     local redir = SCREENMAN:get_input_redirected(PLAYER_1)
     if redir then SCREENMAN:set_input_redirected(PLAYER_1, false) end
     SCREENMAN:AddNewScreenToTop("ScreenTextEntry")
@@ -56,7 +65,13 @@ local function prompt(question, current, onOK)
         MaxInputLength = 128,
         InitialAnswer = current,
         OnOK = function(answer) onOK(answer) end,
-        Validate = function() return true, "" end,
+        Validate = function(answer)
+            if validate then
+                local err = validate(answer)
+                if err then return false, err end
+            end
+            return true, ""
+        end,
         OnCancel = function() end,
     })
 end
@@ -71,9 +86,15 @@ end
 local function activate(i)
     local r = rows[i]
     if r.kind == "preset" then
-        local cur = 0
-        for k, p in ipairs(DC.PRESETS) do if p.name == DC.presetName() then cur = k end end
-        DC.applyPreset(cur % #DC.PRESETS + 1)
+        DC.cyclePreset(1)
+        return
+    elseif r.kind == "savepreset" then
+        local current = DC.isUserPreset(DC.presetName()) and DC.presetName() or ""
+        prompt("Save these Discord settings as a preset. Name:\n(an existing name of yours is replaced)", current,
+            function(answer) DC.savePreset(answer) end, DC.checkPresetName)
+        return
+    elseif r.kind == "deletepreset" then
+        if DC.isUserPreset(DC.presetName()) then DC.deletePreset(DC.presetName()) end
         return
     elseif r.kind == "context" then
         state.context = state.context % #DC.CONTEXTS + 1
@@ -113,6 +134,10 @@ local t = Def.ActorFrame {
             elseif b == "MenuDown" or b == "Down" then
                 state.row = state.row % #rows + 1
                 MESSAGEMAN:Broadcast("CompDiscordChanged")
+            elseif (b == "MenuLeft" or b == "Left") and rows[state.row].kind == "preset" then
+                DC.cyclePreset(-1)
+            elseif (b == "MenuRight" or b == "Right") and rows[state.row].kind == "preset" then
+                DC.cyclePreset(1)
             elseif b == "MenuLeft" or b == "Left" then
                 state.context = state.context == 1 and #DC.CONTEXTS or state.context - 1
                 MESSAGEMAN:Broadcast("CompDiscordChanged")
@@ -169,7 +194,7 @@ t[#t + 1] = LoadFont("Common Large") .. {
 t[#t + 1] = LoadFont("Common Normal") .. {
     InitCommand = function(self)
         self:halign(1):xy(W - pad, headerH / 2):zoom(smallZoom):diffuse(color("#9a9aa2"))
-        self:settext("Up/Down row   Enter edit   Left/Right situation   Esc back")
+        self:settext("Up/Down row   Enter edit   Left/Right situation (preset on the Preset row)   Esc back")
     end,
 }
 

@@ -141,18 +141,165 @@ DC.PRESETS = {
         select = {details = "Choosing a song", state = ""},
         menu = {details = "In the menus", state = ""},
         largeText = "comp"}},
+    {name = "Score chaser", t = {
+        gameplay = {details = "{title}" .. SEP .. "{rate}", state = "Chasing a PB on {msd} MSD" .. SEP .. "{skill}"},
+        results = {details = "{wife} on {title}", state = "{rate}" .. SEP .. "{msd} MSD" .. SEP .. "{chartdan}"},
+        select = {details = "Looking for a PB to beat", state = "{rating} rating"},
+        menu = {details = "Warming up", state = "{rating} rating" .. SEP .. "{dan}"},
+        largeText = "{name}" .. SEP .. "{rating}"}},
+    {name = "Skillset training", t = {
+        gameplay = {details = "{skill} practice", state = "{msd} MSD" .. SEP .. "{rate}" .. SEP .. "{keys}"},
+        results = {details = "{skill}: {wife}", state = "{msd} MSD" .. SEP .. "{rate}"},
+        select = {details = "Picking a {skill} chart", state = "{msd} MSD"},
+        menu = {details = "Between drills", state = "{dan}"},
+        largeText = "{name}" .. SEP .. "{dan}"}},
+    {name = "Pack tour", t = {
+        gameplay = {details = "{pack}", state = "{title}" .. SEP .. "{rate}"},
+        results = {details = "{wife} in {pack}", state = "{title}"},
+        select = {details = "Exploring {pack}", state = "{song}"},
+        menu = {details = "Between packs", state = "{custom}"},
+        largeText = "{name}" .. SEP .. "{rating}"}},
+    {name = "Until failure", t = {
+        gameplay = {details = "Until failure: {title}", state = "{rate}" .. SEP .. "{msd} MSD" .. SEP .. "{chartdan}"},
+        results = {details = "Survived with {wife}", state = "{title}" .. SEP .. "{rate}"},
+        select = {details = "Picking the next fight", state = "Me: {dan}" .. SEP .. "{rating}"},
+        menu = {details = "Catching my breath", state = "{custom}"},
+        largeText = "{name}" .. SEP .. "until failure"}},
+    {name = "Chill", t = {
+        gameplay = {details = "Vibing to {song}", state = "{rate}"},
+        results = {details = "Just finished {title}", state = ""},
+        select = {details = "Browsing {pack}", state = ""},
+        menu = {details = "Taking it easy", state = "{custom}"},
+        largeText = "comp"}},
+    {name = "Streamer", t = {
+        gameplay = {details = "{song}", state = "{diff}" .. SEP .. "{rate}" .. SEP .. "{pack}"},
+        results = {details = "{wife} on {song}", state = "{rate}" .. SEP .. "{diff}"},
+        select = {details = "Taking requests", state = "{custom}"},
+        menu = {details = "Live: {custom}", state = "{rating} rating"},
+        largeText = "{name}" .. SEP .. "{rating}" .. SEP .. "{dan}"}},
 }
 
-function DC.applyPreset(index)
-    local preset = DC.PRESETS[index]
-    if preset == nil then return end
+-- the player's own presets, saved in Save/comp_settings/compDiscordPresets.lua
+-- (its own file, so picking a preset or resetting never touches them)
+compDiscordPresets = create_setting("compDiscordPresets", "compDiscordPresets.lua", {List = {}}, 1)
+compDiscordPresets:load()
+
+local function userList()
+    return compDiscordPresets:get_data().List
+end
+
+local function saveUserList()
+    compDiscordPresets:set_dirty()
+    compDiscordPresets:save()
+end
+
+local function builtinIndex(name)
+    local lower = name:lower()
+    for i, p in ipairs(DC.PRESETS) do
+        if p.name:lower() == lower then return i end
+    end
+    return nil
+end
+
+local function userIndex(name)
+    for i, p in ipairs(userList()) do
+        if type(p) == "table" and p.name == name then return i end
+    end
+    return nil
+end
+
+-- the built-in presets, then the player's own ({name, t, mine})
+function DC.allPresets()
+    local all = {}
+    for _, p in ipairs(DC.PRESETS) do all[#all + 1] = p end
+    for _, p in ipairs(userList()) do
+        if type(p) == "table" and type(p.name) == "string" and type(p.t) == "table" then
+            all[#all + 1] = {name = p.name, t = p.t, mine = true}
+        end
+    end
+    return all
+end
+
+-- a saved preset copied over the defaults, keeping only keys of the right type
+local function sanitized(t)
     local d = DeepCopy(compConfig.default.Discord)
-    local keep = compConfig:get_data().Discord.CustomText
-    for k, v in pairs(preset.t) do d[k] = DeepCopy(v) end
-    d.CustomText = keep or ""
+    for k, v in pairs(t) do
+        if k ~= "Preset" and type(d[k]) == type(v) then d[k] = type(v) == "table" and DeepCopy(v) or v end
+    end
+    force_table_elements_to_match_type(d, compConfig.default.Discord, 1)
+    return d
+end
+
+function DC.applyPreset(index)
+    local preset = DC.allPresets()[index]
+    if preset == nil then return end
+    local d
+    if preset.mine then
+        d = sanitized(preset.t)
+    else
+        d = DeepCopy(compConfig.default.Discord)
+        local keep = compConfig:get_data().Discord.CustomText
+        for k, v in pairs(preset.t) do d[k] = type(v) == "table" and DeepCopy(v) or v end
+        d.CustomText = keep or ""
+    end
     d.Preset = preset.name
     compConfig:get_data().Discord = d
     save()
+end
+
+-- index of the preset in use in allPresets (0: none, edited by hand)
+function DC.presetIndex()
+    local name = DC.presetName()
+    for i, p in ipairs(DC.allPresets()) do
+        if p.name == name then return i end
+    end
+    return 0
+end
+
+-- step through the presets; dir is 1 or -1
+function DC.cyclePreset(dir)
+    local n = #DC.allPresets()
+    local cur = DC.presetIndex()
+    if cur == 0 then cur = dir > 0 and 0 or 1 end
+    DC.applyPreset((cur - 1 + dir) % n + 1)
+end
+
+-- why a name can't be used for a new preset (nil: it can)
+function DC.checkPresetName(name)
+    name = (name or ""):gsub("^%s+", ""):gsub("%s+$", "")
+    if name == "" then return "Give the preset a name." end
+    if name:lower() == "custom" or builtinIndex(name) then return "That name belongs to a built-in preset." end
+    return nil
+end
+
+function DC.isUserPreset(name)
+    return name ~= nil and name ~= "" and userIndex(name) ~= nil
+end
+
+-- saves the current setup as the player's preset (same name: replaced)
+function DC.savePreset(name)
+    name = (name or ""):gsub("^%s+", ""):gsub("%s+$", "")
+    if DC.checkPresetName(name) then return false end
+    local t = DeepCopy(settings())
+    t.Preset = nil
+    local list = userList()
+    local i = userIndex(name)
+    if i then list[i].t = t else list[#list + 1] = {name = name, t = t} end
+    saveUserList()
+    compConfig:get_data().Discord.Preset = name
+    save()
+    return true
+end
+
+-- deletes one of the player's presets; the current setup stays as it is
+function DC.deletePreset(name)
+    local i = userIndex(name)
+    if i == nil then return false end
+    table.remove(userList(), i)
+    saveUserList()
+    if DC.presetName() == name then compConfig:get_data().Discord.Preset = "" end
+    save()
+    return true
 end
 
 function DC.presetName()
