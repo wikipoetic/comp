@@ -1,5 +1,5 @@
 -- comp skin editor: the look of the notes and receptors, nothing else.
--- Works on comp skins: comp's own ("Default") and editable copies of the
+-- Works on comp skins: comp's own ("comp") and editable copies of the
 -- noteskins you have installed. A noteskin is only shown as it is until you
 -- save a copy of it here; the copy is what you edit (the noteskin itself is
 -- never changed). Before a skin is first changed here it is backed up to
@@ -19,7 +19,7 @@ local REBUILD_DELAY = 0.25 -- seconds after the last colour change
 
 local state = {
     row = 1,
-    skin = nil,      -- noteskin shown: a comp skin ("comp <name>") or an installed noteskin
+    skin = nil,      -- noteskin shown: a comp skin or an installed noteskin
     keys = 4,
     edit = nil,      -- colour being edited: {kind = "lane"|"snap", i = n}
     sources = {},    -- installed noteskins a comp skin can be made from
@@ -325,7 +325,7 @@ local t = Def.ActorFrame {
         state.sources = O.noteskinsToEdit()
         local cur = O.currentNoteskin()
         local curName = O.nameOfNoteskin(cur)
-        state.skin = curName and O.load(curName) and (O.PREFIX .. curName) or builtin or O.installed()[1]
+        state.skin = curName and O.load(curName) and (curName) or builtin or O.installed()[1]
         -- you play with a noteskin that isn't a comp skin: show it as it
         -- is (nothing is made until you save a copy)
         if not curName and cur then

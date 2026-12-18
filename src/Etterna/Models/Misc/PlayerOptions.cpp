@@ -727,6 +727,12 @@ PlayerOptions::FromOneModString(const std::string& sOneMod,
 		m_SpeedfSkew = m_SpeedfPerspectiveTilt = speed;
 	} else if (NOTESKIN && NOTESKIN->DoesNoteSkinExist(sBit)) {
 		m_sNoteSkin = sBit;
+	} else if (NOTESKIN && sBit.rfind("comp ", 0) == 0 &&
+			   NOTESKIN->DoesNoteSkinExist(
+				 sBit == "comp default" ? "comp" : sBit.substr(5))) {
+		// comp skins used to be called "comp <name>" (comp's own skin
+		// "comp Default"); a profile saved then still names them so
+		m_sNoteSkin = sBit == "comp default" ? "comp" : sBit.substr(5);
 	} else if (sBit == "skew")
 		SET_FLOAT(fSkew)
 	else if (sBit == "tilt")

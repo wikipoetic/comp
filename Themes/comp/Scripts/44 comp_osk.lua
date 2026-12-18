@@ -37,7 +37,9 @@
 COMP.osk = {}
 local O = COMP.osk
 
-O.PREFIX = "comp "
+-- comp skins are plain noteskins: a folder holding comp-skin.json is one.
+-- comp 0.5.1 and older called them "comp <name>"; those are renamed once
+local LEGACY_PREFIX = "comp "
 O.UNIT = 64 -- one column in noteskin units
 O.RAW_DIR = "/Save/comp_osk/"
 O.BACKUP_DIR = "/Save/comp_skin_backups/"
@@ -46,7 +48,7 @@ O.KEYMODES = {4, 6, 7}
 O.GAME_OF_KEYS = {[4] = "dance", [6] = "dance", [7] = "kb7"}
 O.GAMES = {"dance", "kb7"}
 O.JUDGES = {"hit300g", "hit300", "hit200", "hit100", "hit50", "hit0"}
-O.BUILTIN = {name = "Default", path = "/Themes/comp/Skins/Default"}
+O.BUILTIN = {name = "comp", path = "/Themes/comp/Skins/Default"}
 -- comp-skin.json / noteskin files version; older skins are rebuilt at start
 -- (3: long notes the right way round in Reverse; 4: body starts behind
 -- the head; 7: copies of noteskins keep the noteskin's drawn sizes)
@@ -99,20 +101,19 @@ O.PARAMS = {
 
 local function trim(s) return (s:gsub("^%s+", ""):gsub("%s+$", "")) end
 
-local function dirOf(name) return "/NoteSkins/dance/" .. O.PREFIX .. name .. "/" end
+local function dirOf(name) return "/NoteSkins/dance/" .. name .. "/" end
 local function dataPath(name) return dirOf(name) .. "comp-skin.json" end
 
 function O.isOskNoteskin(skin)
-    return type(skin) == "string" and skin:sub(1, #O.PREFIX):lower() == O.PREFIX:lower()
+    return type(skin) == "string" and skin ~= "" and O.load(skin) ~= nil
 end
 
 -- the skin's name as it was imported (the engine lists noteskins in lower
 -- case; file names don't care, the cache and the screen do)
 function O.nameOfNoteskin(skin)
-    if not O.isOskNoteskin(skin) then return nil end
-    local n = skin:sub(#O.PREFIX + 1)
-    local d = O.load(n)
-    return d and d.name or n
+    local d = type(skin) == "string" and skin ~= "" and O.load(skin)
+    if not d then return nil end
+    return d.name and d.name:lower() == skin:lower() and d.name or skin
 end
 
 function O.sameSkin(a, b)
@@ -306,14 +307,14 @@ end
 
 local function writeNoteskinFiles(name, data)
     for _, game in ipairs(O.GAMES) do
-        local dir = "/NoteSkins/" .. game .. "/" .. O.PREFIX .. name .. "/"
+        local dir = "/NoteSkins/" .. game .. "/" .. name .. "/"
         COMP.writeFile(dir .. "NoteSkin.lua", NOTESKIN_LUA:format(name))
         COMP.writeFile(dir .. "metrics.ini", METRICS:format(bodyOffset(data)))
     end
 end
 
 -- import a .osk / skin folder at path (a path on disk).
--- Returns the noteskin name ("osu! <name>") or nil, error.
+-- Returns the noteskin name or nil, error.
 -- replace: import over the skin of the same name (comp's own skin);
 -- otherwise an existing skin is never overwritten: the new one gets "(2)"
 function O.import(path, replace)
@@ -368,7 +369,7 @@ function O.importRaw(rawDir, name, replace)
         local x2 = (judgeSrc[2] or judgeSrc[1]):find("@2x", 1, true) ~= nil
         local paths = {}
         for i = 1, #O.JUDGES do paths[i] = judgeSrc[i] and (rawDir .. judgeSrc[i]) or "" end
-        local file = "Assets/Judgments/" .. O.PREFIX .. name .. " 1x6" .. (x2 and " (doubleres)" or "") .. ".png"
+        local file = "Assets/Judgments/" .. name .. " 1x6" .. (x2 and " (doubleres)" or "") .. ".png"
         if CompOskSheet("/" .. file, paths) then data.judgment = file end
     end
 
@@ -386,7 +387,7 @@ function O.importRaw(rawDir, name, replace)
     O.rebuild(name)
     for _, game in ipairs(O.GAMES) do FILEMAN:FlushDirCache("/NoteSkins/" .. game .. "/") end
     GAMESTATE:RefreshNoteSkinData()
-    return O.PREFIX .. name
+    return name
 end
 
 ---------------------------------------------------------------------------
@@ -430,7 +431,8 @@ end
 function O.installed()
     local out = {}
     for _, n in ipairs(NOTESKIN:GetNoteSkinNames()) do
-        if O.isOskNoteskin(n) then out[#out + 1] = O.PREFIX .. O.nameOfNoteskin(n) end
+        local name = O.nameOfNoteskin(n)
+        if name then out[#out + 1] = name end
     end
     table.sort(out, function(a, b) return a:lower() < b:lower() end)
     return out
@@ -598,8 +600,17 @@ end
 
 -- name, or "name (2)", "name (3)"... so no installed skin is overwritten
 function O.freeName(name)
+    -- comp writes the skin into every game's noteskins, so no game may
+    -- have a noteskin of that name
     local function taken(n)
-        return O.load(n) ~= nil or FILEMAN:DoesFileExist(dirOf(n) .. "NoteSkin.lua")
+        if O.load(n) ~= nil then return true end
+        for _, game in ipairs(O.GAMES) do
+            local dir = "/NoteSkins/" .. game .. "/" .. n .. "/"
+            if FILEMAN:DoesFileExist(dir .. "NoteSkin.lua") or FILEMAN:DoesFileExist(dir .. "metrics.ini") then
+                return true
+            end
+        end
+        return false
     end
     if not taken(name) then return name end
     for i = 2, 999 do
@@ -628,7 +639,7 @@ function O.saveAs(name, newName)
     O.rebuild(newName)
     for _, game in ipairs(O.GAMES) do FILEMAN:FlushDirCache("/NoteSkins/" .. game .. "/") end
     GAMESTATE:RefreshNoteSkinData()
-    return O.PREFIX .. newName
+    return newName
 end
 
 -- deletes an imported skin: its noteskin folders, and its raw pictures
@@ -649,12 +660,15 @@ function O.delete(name)
         local d = n and n:lower() ~= name:lower() and O.load(n)
         if d and (d.raw or n):lower() == raw then shared = true end
     end
-    if O.sameSkin(O.currentNoteskin(), O.PREFIX .. name) then
-        O.apply(O.ensureBuiltin() or O.PREFIX .. O.BUILTIN.name)
+    if O.sameSkin(O.currentNoteskin(), name) then
+        O.apply(O.ensureBuiltin() or O.BUILTIN.name)
     end
     local removed = false
-    for _, game in ipairs(O.GAMES) do
-        if CompOskRemoveDir("/NoteSkins/" .. game .. "/" .. O.PREFIX .. name) then removed = true end
+    -- the dance folder last: removing another game's folder needs its
+    -- comp-skin.json
+    for i = #O.GAMES, 1, -1 do
+        local game = O.GAMES[i]
+        if CompOskRemoveDir("/NoteSkins/" .. game .. "/" .. name) then removed = true end
         FILEMAN:FlushDirCache("/NoteSkins/" .. game .. "/")
     end
     if not removed then return nil, "could not delete the skin's folder" end
@@ -670,7 +684,7 @@ function O.ensureBuiltin()
     local name = O.BUILTIN.name
     local data = O.load(name)
     local ver = THEMEINFO and THEMEINFO.Version or "?"
-    if data and data.builtin == ver then return O.PREFIX .. name end
+    if data and data.builtin == ver then return name end
     local old = data
     local skin = O.import(O.BUILTIN.path, true)
     data = O.load(name)
@@ -852,7 +866,7 @@ end
 
 -- makes a comp skin called newName (an editable copy) from installed
 -- noteskin skin. The noteskin itself is left as it is. Only the skin
--- editor's "save a copy" calls this. Returns "comp <name>" or nil, error.
+-- editor's "save a copy" calls this. Returns the noteskin name or nil, error.
 function O.fromNoteskin(skin, newName)
     if CompOskCut == nil then return nil, "this build of comp can't read noteskins" end
     local name = COMP.safeName(newName or skin)
@@ -1277,9 +1291,43 @@ end
 ---------------------------------------------------------------------------
 -- skins made by an older comp get this version's noteskin files once
 
+-- skins made by comp 0.5.1 or older are in "comp <name>" folders: they
+-- move to "<name>" (comp's own "comp Default" becomes "comp"). A profile
+-- that still names the old noteskin gets the new one (PlayerOptions.cpp).
+local function unprefix()
+    if CompOskCopyDir == nil or CompOskRemoveDir == nil or CompOskStrip == nil then return false end
+    local root = "/NoteSkins/dance/"
+    FILEMAN:FlushDirCache(root)
+    local moved = false
+    for _, old in ipairs(FILEMAN:GetDirListing(root, true, false)) do
+        local text = old:sub(1, #LEGACY_PREFIX):lower() == LEGACY_PREFIX
+            and COMP.readFile(root .. old .. "/comp-skin.json")
+        local data = text and COMP.jsonDecode(text)
+        if type(data) == "table" then
+            local new = data.builtin and O.BUILTIN.name or O.freeName(COMP.safeName(old:sub(#LEGACY_PREFIX + 1)))
+            if new ~= "" and O.load(new) == nil and CompOskCopyDir(root .. old .. "/", dirOf(new)) then
+                cache[new:lower()] = nil
+                if O.load(new) then
+                    -- the other games' folders first: removing one needs
+                    -- the dance folder's comp-skin.json
+                    for i = #O.GAMES, 1, -1 do
+                        CompOskRemoveDir("/NoteSkins/" .. O.GAMES[i] .. "/" .. old)
+                    end
+                    local d = O.load(new)
+                    if d.builtin or (d.title or "") == (d.name or "") then d.title = new end
+                    d.name = new
+                    O.rebuild(new)
+                    moved = true
+                end
+            end
+        end
+    end
+    return moved
+end
+
 local function migrate()
     if CompOskStrip == nil then return end
-    local changed = false
+    local changed = unprefix()
     for _, n in ipairs(NOTESKIN:GetNoteSkinNames()) do
         local name = O.isOskNoteskin(n) and O.nameOfNoteskin(n)
         local data = name and O.load(name)

@@ -576,8 +576,9 @@ LuaFunc_CompOskRemove(lua_State* L)
 
 /* CompOskRemoveDir(gamePath) -> true | nil
  * deletes a whole skin: only an imported skin's folder
- * (/NoteSkins/<game>/comp <name>, which must hold comp-skin.json) or its raw
- * pictures (/Save/comp_osk/<name>) */
+ * (/NoteSkins/<game>/<name>, where /NoteSkins/dance/<name> holds
+ * comp-skin.json; another game's folder may hold only the NoteSkin.lua and
+ * metrics.ini comp writes there) or its raw pictures (/Save/comp_osk/<name>) */
 static int
 LuaFunc_CompOskRemoveDir(lua_State* L)
 {
@@ -594,9 +595,22 @@ LuaFunc_CompOskRemoveDir(lua_State* L)
 	}
 	std::error_code ec;
 	const auto dir = NativePath(path);
-	const bool skin = parts.size() == 3 && parts[0] == "noteskins" &&
-					  parts[2].rfind("comp ", 0) == 0 &&
-					  fs::is_regular_file(dir / "comp-skin.json", ec);
+	bool skin = parts.size() == 3 && parts[0] == "noteskins" &&
+				!parts[2].empty() &&
+				fs::is_regular_file(NativePath("/NoteSkins/dance/" +
+											   path.substr(path.rfind('/') + 1)) /
+									  "comp-skin.json",
+									ec);
+	if (skin && parts[1] != "dance") {
+		for (const auto& e : fs::directory_iterator(dir, ec)) {
+			const auto n = Lower(e.path().filename().string());
+			if (!e.is_regular_file(ec) ||
+				(n != "noteskin.lua" && n != "metrics.ini")) {
+				skin = false;
+				break;
+			}
+		}
+	}
 	const bool raw = parts.size() == 3 && parts[0] == "save" &&
 					 parts[1] == "comp_osk" && !parts[2].empty();
 	// an old backup: /Save/comp_skin_backups/<skin>/<time>
