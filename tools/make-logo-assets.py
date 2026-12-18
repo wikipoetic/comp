@@ -6,7 +6,7 @@ repo, out = sys.argv[1], sys.argv[2]
 src = Image.open(repo + "/Docs/comp/assets/comp_logo_red.webp").convert("RGB")
 S = src.size[0]
 # the "c" with a little of its glow: for small icons
-crop = src.crop((250, 230, 1010, 990))
+crop = src.crop((320, 270, 980, 930))
 
 def fit(im, n): return im.resize((n, n), Image.LANCZOS)
 
@@ -35,7 +35,7 @@ lanes = lanes.filter(ImageFilter.GaussianBlur((2.5 * K, 0)))
 lanes = lanes.filter(ImageFilter.GaussianBlur(1.5 * K))
 bg = ImageChops.add(bg, lanes)
 # the logo on the left, fading into the banner on its right edge
-logo = fit(src, h)
+logo = fit(src.crop((30, 30, S - 30, S - 30)), h)  # without the red frame
 mask = Image.new("L", (h, h), 255)
 md = ImageDraw.Draw(mask)
 for x in range(h):
@@ -80,3 +80,12 @@ small = bg.resize((W, H), Image.LANCZOS)
 small.save(repo + "/Data/splash.png")
 small.save(repo + "/Themes/comp/Graphics/Common splash.png")
 bg.resize((W * 2, H * 2), Image.LANCZOS).save(out + "/splash_2x.png")
+
+# installer (NSIS) pictures: welcome/finish side panel 164x314, header 150x57
+inst = repo + "/tools/installer/"
+side = Image.new("RGB", (164, 314), (0, 0, 0))
+side.paste(fit(src, 164), (0, 40))
+side.save(inst + "welcome.bmp")
+head = Image.new("RGB", (150, 57), (0, 0, 0))
+head.paste(fit(crop, 57), (93, 0))
+head.save(inst + "header.bmp")

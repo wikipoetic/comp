@@ -46,8 +46,12 @@ no uploads. Pack and chart downloads still work.
 
 ## Install
 
-1. Unzip `comp-<version>-win64.zip` anywhere, for example `C:\Games\comp`.
-2. Run `Program\comp.exe`. On the first launch you name your profile.
+1. Run `comp-<version>-setup.exe`. It installs to `C:\Games\comp` by default,
+   adds Start menu (and optionally desktop) shortcuts and an uninstaller, and
+   installs the Visual C++ runtime. Running a newer installer over an install
+   updates it and keeps your Save and Songs folders and your own noteskins.
+   (Or unzip `comp-<version>-win64.zip` anywhere instead.)
+2. Start comp. On the first launch you name your profile.
 3. To bring over your Etterna profiles (scores, settings, avatar), use
    Options > comp Extras > Import Etterna Profiles.
 
@@ -110,7 +114,7 @@ cmake --build build --config Release --target Etterna
 ```
 
 The game builds to `Program\comp.exe`. `tools\make-release.ps1` packs a
-release zip.
+release zip; `-Installer` also builds the setup exe (needs NSIS).
 
 ## Licence and credits
 

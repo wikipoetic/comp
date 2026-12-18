@@ -16,11 +16,14 @@
 .EXAMPLE
     .\tools\make-release.ps1
     .\tools\make-release.ps1 -Version 0.1.0
+    .\tools\make-release.ps1 -Installer
 #>
 [CmdletBinding()]
 param(
     # defaults to the version in Themes\comp\Scripts\00 ThemeInfo.lua
-    [string]$Version = ""
+    [string]$Version = "",
+    # also build dist\comp-<version>-setup.exe (needs NSIS: scoop install extras/nsis)
+    [switch]$Installer
 )
 
 $ErrorActionPreference = "Stop"
@@ -138,3 +141,32 @@ try {
 }
 $size = [math]::Round((Get-Item $zip).Length / 1MB, 1)
 "Release: $zip ($size MB)"
+
+if ($Installer) {
+    # files.nsh: the uninstaller deletes exactly the files installed, then each
+    # folder only if it is empty, deepest first, so the player's files stay
+    $root = (Resolve-Path $stage).Path.TrimEnd('\') + '\'
+    $lines = New-Object System.Collections.Generic.List[string]
+    $items = Get-ChildItem $stage -Recurse
+    foreach ($f in $items | Where-Object { -not $_.PSIsContainer }) {
+        $lines.Add("Delete `"`$INSTDIR\$($f.FullName.Substring($root.Length))`"")
+    }
+    $dirs = $items | Where-Object { $_.PSIsContainer } | ForEach-Object { $_.FullName.Substring($root.Length) } |
+        Sort-Object { ($_ -split '\\').Count } -Descending
+    foreach ($d in $dirs) { $lines.Add("RMDir `"`$INSTDIR\$d`"") }
+    [IO.File]::WriteAllLines((Join-Path $dist "files.nsh"), $lines, (New-Object Text.UTF8Encoding $true))
+
+    # the Visual C++ runtime comp.exe links against, from the local Visual Studio
+    $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+    $redist = Get-ChildItem (Join-Path $vs "VC\Redist\MSVC") -Recurse -Filter vc_redist.x64.exe | Sort-Object FullName -Descending | Select-Object -First 1
+    if (-not $redist) { throw "vc_redist.x64.exe not found in $vs" }
+    Copy-Item $redist.FullName (Join-Path $dist "vc_redist.x64.exe") -Force
+
+    $makensis = (Get-Command makensis -ErrorAction SilentlyContinue).Source
+    if (-not $makensis) { throw "makensis not found (scoop install extras/nsis)" }
+    $setup = Join-Path $dist "comp-$Version-setup.exe"
+    & $makensis /V2 "/DVERSION=$Version" "/DSTAGE=$stage" "/DOUTFILE=$setup" (Join-Path $repo "tools\installer\comp.nsi")
+    if ($LASTEXITCODE -ne 0) { throw "makensis failed ($LASTEXITCODE)" }
+    $size = [math]::Round((Get-Item $setup).Length / 1MB, 1)
+    "Installer: $setup ($size MB)"
+}
