@@ -1,0 +1,19 @@
+[package]
+name = "etterna-rs"
+version = "0.1.0"
+edition = "2021"
+description = "Rust port of Etterna gameplay, reading the original Etterna/comp config"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+macroquad = { version = "0.4", default-features = false }
+rodio = { version = "0.20", default-features = false, features = ["symphonia-all"] }
+sha1_smol = "1"
+
+[profile.release]
+opt-level = 3
+debug = false
+
+[profile.dev]
+opt-level = 1
