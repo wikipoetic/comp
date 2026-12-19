@@ -268,7 +268,7 @@ Windows, Mac, and Linux release.
 
 Windows, Mac, and Linux release.
 
-This version coincided with the launch of [EtternaOnline](https://etternaonline.com/).
+This version coincided with the launch of EtternaOnline.
 - Chord Cohesion Off is official. Goals & Playlists added. Gameplay is now fully customizeable. Etterna.xml format introduced.
 - [Notes](.changelog/Release_0-55-0.md)
 

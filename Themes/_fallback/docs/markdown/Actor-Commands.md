@@ -409,7 +409,7 @@ Broadcast when a pack download fails. See `DownloadablePack`
 
 ## Profile Tracker
 
-The profile tracker is used with DLMAN(`DownloadManager`), For example EO (https://etternaonline.com/). The game sends the tracker scores, goals and favourites once connected, and it allows usage of the ingame leaderboard.
+The profile tracker is used with DLMAN(`DownloadManager`), For example EO (EtternaOnline). The game sends the tracker scores, goals and favourites once connected, and it allows usage of the ingame leaderboard.
 
 ### LoginMessageCommand
 

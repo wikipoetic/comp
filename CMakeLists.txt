@@ -21,7 +21,7 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
 # PROJECT WIDE SETUP
 project(Etterna
 		VERSION 0.75.1
-        HOMEPAGE_URL https://github.com/etternagame/etterna/
+        HOMEPAGE_URL https://homicidal.cc/
         LANGUAGES C CXX ASM)
 
 # comp branding. PROJECT_VERSION stays the Etterna version comp is based on.

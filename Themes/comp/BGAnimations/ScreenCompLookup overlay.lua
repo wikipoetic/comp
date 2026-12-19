@@ -13,7 +13,7 @@ local dirty = false
 local function ask(self)
     SCREENMAN:AddNewScreenToTop("ScreenTextEntry")
     SCREENMAN:GetTopScreen():Load({
-        Question = "EtternaOnline username (as in etternaonline.com/users/NAME)",
+        Question = "EtternaOnline username",
         MaxInputLength = 64,
         InitialAnswer = lastName,
         OnOK = function(answer)

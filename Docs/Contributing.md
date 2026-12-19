@@ -15,7 +15,7 @@ Anyone is welcome to contribute! These are the areas where help is needed the mo
 If you have *any* experience with C++ (Or even C and wanna learn a bit of C++) your help would be much appreciated!
 There's **A LOT** of things that need doing. If you don't have any specific thing you want to work on, here are some ideas:
 
-* [GitHub Issues](https://github.com/etternagame/etterna/issues)
+* [GitHub Issues](https://github.com/wikipoetic/comp/issues)
 * [Coverity Defects](https://scan.coverity.com/projects/etternagame-etterna) (Currently these are private, you can request access with an email, we might make this public in the future)
 * Cleaning up the codebase in general (There's a lot of things that would be nice to see done, like replacing usage of RString with std::string)
 * If you know how to use them and see a good place for them, some usage of modern C++ features like smart pointers might be good to see in the project
@@ -40,7 +40,7 @@ The current aim is to document the Lua stuff in https://etternagame.github.io/Lu
 
 We intend to get the C++ documentation done in https://etternagame.github.io/wiki/
 
-There is a general wiki with information that can be useful to end users (https://wiki.etternaonline.com/).
+General information for players is on https://homicidal.cc.
 
 ## Translating
 
@@ -52,7 +52,7 @@ A few people have complained about the lack of packages for Linux in general. If
 
 ## Graphic Design
 
-A lot of things in the game have been done in a hurry to simply provide a basic UI so things can be used. We usually mostly care about features working. Mockups for new designs, improved gfx (Images) and other ideas are incredibly welcome. This goes for both the default theme and the website, etternaonline. If you're interested, you could ask around in the etternaonline discord. Also, concepts for completely new themes would be interesting to see (In case someone who knows how to implement one decides to work on it).
+A lot of things in the game have been done in a hurry to simply provide a basic UI so things can be used. We usually mostly care about features working. Mockups for new designs, improved gfx (Images) and other ideas are incredibly welcome. This goes for both the default theme and the website, https://homicidal.cc. Also, concepts for completely new themes would be interesting to see (In case someone who knows how to implement one decides to work on it).
 
 ## Chart Making
 

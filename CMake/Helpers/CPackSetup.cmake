@@ -18,7 +18,7 @@ if(UNIX)
 
     set(CPACK_GENERATOR TGZ)
     set(CPACK_DEBIAN_PACKAGE_DEPENDS "")
-    set(CPACK_PACKAGE_CONTACT https://github.com/etternagame/etterna)
+    set(CPACK_PACKAGE_CONTACT https://homicidal.cc)
 
     install(TARGETS Etterna COMPONENT Etterna DESTINATION ${INSTALL_DIR})
     if(WITH_CRASHPAD AND TARGET crashpad)

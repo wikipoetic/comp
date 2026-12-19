@@ -22,4 +22,4 @@ Songs\
 				*.png, *.mp3/*.ogg, *.sm/*.ssc/etc files
 
 [Where to install songs]
-https://etternaonline.com/packs has most of the song packs that people play, although as of version 0.60.0 we now have in-game song downloading.
+Download packs from inside the game. More about comp: https://homicidal.cc

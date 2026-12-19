@@ -5,7 +5,7 @@
 
 Windows, Mac, and Linux release.
 
-This version coincided with the launch of [EtternaOnline](https://etternaonline.com/).
+This version coincided with the launch of EtternaOnline.
 
 ### Added
 - 5 new Etterna pack songs by Alexmandi, Elekton, IcyWorld & Cataclysm - [65a0174](../../../commit/65a0174634799ba2b3e19c3e09c6eb4b5628e228) [5c85e12](../../../commit/5c85e12a8efddace8fc85975e7e8f29ef9498042) [f29d0b9](../../../commit/f29d0b97f689e2643bca3274b6f0e4033e4a3a39)

@@ -4,6 +4,8 @@
 
 # comp
 
+**Website: [homicidal.cc](https://homicidal.cc)**
+
 comp is an offline fork of [Etterna](https://github.com/etternagame/etterna)
 (v0.75.1) for 4K keyboard players. It keeps Etterna's gameplay, scoring
 (Wife3) and difficulty calculator (MinaCalc), and adds:
