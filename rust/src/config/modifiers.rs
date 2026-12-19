@@ -65,12 +65,37 @@ impl Modifiers {
             "mirror" => self.mirror = true,
             "no mirror" => self.mirror = false,
             _ => {
-                if let Some(ns) = noteskins.iter().find(|n| n.eq_ignore_ascii_case(tok)) {
-                    self.noteskin = Some(ns.clone());
+                // comp skins used to be called "comp <name>" (comp's own skin
+                // "comp Default"); a profile saved then still names them so
+                let old = tok.get(..5).filter(|p| p.eq_ignore_ascii_case("comp ")).map(|_| if tok.eq_ignore_ascii_case("comp default") { "comp" } else { &tok[5..] });
+                let find = |t: &str| noteskins.iter().find(|n| n.eq_ignore_ascii_case(t)).cloned();
+                if let Some(ns) = find(tok).or_else(|| old.and_then(find)) {
+                    self.noteskin = Some(ns);
                 } else {
                     self.unhandled.push(tok.to_string());
                 }
             }
+        }
+    }
+
+    /// A mod the port keeps but doesn't act on (`Hidden`, `50% Sudden`,
+    /// `NoMines`, ...): its amount (1.0 when given without one).
+    pub fn extra(&self, name: &str) -> Option<f32> {
+        let want = name.to_ascii_lowercase();
+        self.unhandled.iter().rev().find_map(|t| {
+            let (amount, n) = split_amount(&t.to_ascii_lowercase());
+            (n == want).then(|| amount.unwrap_or(1.0))
+        })
+    }
+
+    /// Set (Some, 0 removes) or remove such a mod.
+    pub fn set_extra(&mut self, name: &str, amount: Option<f32>) {
+        let want = name.to_ascii_lowercase();
+        self.unhandled.retain(|t| split_amount(&t.to_ascii_lowercase()).1 != want);
+        match amount {
+            Some(v) if (v - 1.0).abs() < 1e-6 => self.unhandled.push(name.to_string()),
+            Some(v) if v != 0.0 => self.unhandled.push(format!("{}% {name}", trim_num(v * 100.0))),
+            _ => {}
         }
     }
 
@@ -154,5 +179,19 @@ mod tests {
         assert!((m.mini - 0.5).abs() < 1e-6);
         assert!(m.mirror);
         assert_eq!(Modifiers::parse("m800", &skins).speed, ScrollSpeed::M(800.0));
+    }
+
+    #[test]
+    fn extra_mods() {
+        let mut m = Modifiers::parse("C750, 50% Hidden, NoMines", &[]);
+        assert_eq!(m.extra("hidden"), Some(0.5));
+        assert_eq!(m.extra("NoMines"), Some(1.0));
+        assert_eq!(m.extra("Sudden"), None);
+        m.set_extra("Hidden", None);
+        m.set_extra("HiddenOffset", Some(-0.25));
+        assert_eq!(m.extra("Hidden"), None);
+        let s = m.to_mod_string();
+        assert!(s.contains("-25% HiddenOffset"), "{s}");
+        assert_eq!(Modifiers::parse(&s, &[]).extra("hiddenoffset"), Some(-0.25));
     }
 }

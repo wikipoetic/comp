@@ -54,6 +54,26 @@ pub fn parse_assigned_table(src: &str, name: &str) -> Option<BTreeMap<String, Lu
     None
 }
 
+/// `name = { Key = "Value", Other = expr and "A" or "B" }` read loosely,
+/// line by line, when the table holds code `parse_assigned_table` can't
+/// read: each key takes the last string on its line (the `or` branch).
+pub fn scan_string_table(src: &str, name: &str) -> Option<BTreeMap<String, LuaValue>> {
+    let at = src.find(name)? + name.len();
+    let rest = src[at..].trim_start().strip_prefix('=')?.trim_start().strip_prefix('{')?;
+    let body = &rest[..rest.find('}')?];
+    let mut out = BTreeMap::new();
+    for line in body.lines() {
+        let line = line.split("--").next().unwrap_or("");
+        let Some((k, v)) = line.split_once('=') else { continue };
+        let k = k.trim().trim_matches(|c| c == '[' || c == ']' || c == '"');
+        let quoted = v.split('"').skip(1).step_by(2);
+        if let (false, Some(last)) = (k.is_empty(), quoted.last()) {
+            out.insert(k.to_string(), LuaValue::Str(last.to_string()));
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 pub fn parse_return(src: &str) -> Option<LuaValue> {
     let start = src.find("return")? + "return".len();
     let mut p = Parser { s: src.as_bytes(), i: start };

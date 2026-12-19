@@ -141,6 +141,22 @@ impl Preferences {
         }
     }
 
+    /// These preferences with some keys replaced.
+    pub fn with_overrides(&self, over: &BTreeMap<String, String>) -> Self {
+        if over.is_empty() {
+            return self.clone();
+        }
+        let mut raw = self.raw.clone();
+        for (k, v) in over {
+            raw.insert(k.clone(), v.clone());
+        }
+        let mut p = Self::from_map(raw);
+        if !over.contains_key("DefaultModifiers") {
+            p.default_modifiers = self.default_modifiers.clone();
+        }
+        p
+    }
+
     /// Etterna clamps the judge scale to (0.001, 1].
     pub fn judge_scale(&self) -> f32 {
         self.timing_window_scale.clamp(0.001, 1.0)

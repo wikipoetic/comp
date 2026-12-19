@@ -9,6 +9,24 @@ use std::io::BufReader;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+/// Open a music file. rodio probes the content first; files it can't
+/// identify (mp3s with big ID3 tags) are opened by their extension.
+pub fn open_decoder(path: &Path) -> Result<Decoder<BufReader<File>>> {
+    let open = || File::open(path).map(BufReader::new).with_context(|| format!("opening {}", path.display()));
+    if let Ok(d) = Decoder::new(open()?) {
+        return Ok(d);
+    }
+    let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let r = match ext.as_str() {
+        "mp3" => Decoder::new_mp3(open()?),
+        "ogg" | "oga" => Decoder::new_vorbis(open()?),
+        "wav" => Decoder::new_wav(open()?),
+        "flac" => Decoder::new_flac(open()?),
+        _ => Decoder::new(open()?),
+    };
+    r.with_context(|| format!("decoding {}", path.display()))
+}
+
 pub struct Audio {
     _stream: OutputStream,
     handle: OutputStreamHandle,
@@ -27,8 +45,7 @@ impl Audio {
     /// moment playback (of the silence) began.
     pub fn play(&mut self, path: &Path, rate: f32, lead_in: f32, start_at: f32, volume: f32) -> Result<Instant> {
         self.stop();
-        let file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
-        let dec = Decoder::new(BufReader::new(file)).with_context(|| format!("decoding {}", path.display()))?;
+        let dec = open_decoder(path)?;
         let sink = Sink::try_new(&self.handle)?;
         sink.set_volume(volume);
         sink.pause();

@@ -28,6 +28,8 @@ pub struct TimingData {
     pub warps: Vec<Segment>,
     pub fakes: Vec<Segment>,
     pub labels: Vec<(i32, String)>,
+    /// `#TIMESIGNATURES`: (row, numerator, denominator).
+    pub time_sigs: Vec<(i32, i32, i32)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -54,21 +56,100 @@ struct Starts {
     is_warping: bool,
 }
 
+/// TimingData::AddSegment applied to `input` in order. `indefinite`: BPM-like
+/// segments (redundant changes are dropped); otherwise row/range segments,
+/// where a non-notable value deletes a segment on its row.
+fn add_segments(input: &[Segment], indefinite: bool, notable: impl Fn(f32) -> bool) -> Vec<Segment> {
+    let mut v: Vec<Segment> = Vec::with_capacity(input.len());
+    for &seg in input {
+        if v.is_empty() {
+            if notable(seg.value) {
+                v.push(seg);
+            }
+            continue;
+        }
+        // GetSegmentIndexAtRow: the last segment at or before the row
+        let index = v.iter().rposition(|s| s.row <= seg.row).unwrap_or(0);
+        let same_row = v[index].row == seg.row;
+        let is_notable = notable(seg.value);
+        if !is_notable && !same_row {
+            continue;
+        }
+        if indefinite {
+            let prev = if same_row && index > 0 { index - 1 } else { index };
+            if index + 1 < v.len() && v[index + 1].value == seg.value {
+                // the next segment becomes redundant
+                if v[prev].value == seg.value {
+                    v.remove(index + 1);
+                    if prev != index {
+                        v.remove(index);
+                    }
+                } else {
+                    v[index + 1].row = seg.row;
+                    if prev != index {
+                        v.remove(index);
+                    }
+                }
+                continue;
+            }
+            if v[prev].value == seg.value {
+                if prev != index {
+                    v.remove(index);
+                }
+                continue;
+            }
+        } else if same_row && !is_notable {
+            v.remove(index);
+            continue;
+        }
+        if same_row {
+            v[index] = seg;
+        } else {
+            let at = v.iter().position(|s| s.row > seg.row).unwrap_or(v.len());
+            v.insert(at, seg);
+        }
+    }
+    v
+}
+
 impl TimingData {
     pub fn normalize(&mut self) {
-        for v in [&mut self.bpms, &mut self.stops, &mut self.delays, &mut self.warps, &mut self.fakes] {
-            v.sort_by_key(|s| s.row);
-            v.dedup_by_key(|s| s.row);
-        }
-        self.stops.retain(|s| s.value != 0.0);
-        self.delays.retain(|s| s.value != 0.0);
-        self.warps.retain(|s| s.value > 0.0);
+        // Rebuild each list the way TimingData::AddSegment adds segments in
+        // file order: a later one on the same row replaces the earlier one,
+        // a BPM equal to the one in effect is dropped.
         self.bpms.retain(|s| s.value != 0.0);
+        self.bpms = add_segments(&self.bpms, true, |_| true);
+        self.stops = add_segments(&self.stops, false, |v| v != 0.0);
+        self.delays = add_segments(&self.delays, false, |v| v != 0.0);
+        self.warps = add_segments(&self.warps, false, |v| v > 0.0);
+        self.fakes = add_segments(&self.fakes, false, |v| v > 0.0);
+        self.time_sigs.sort_by_key(|s| s.0);
+        self.time_sigs.dedup_by_key(|s| s.0);
         if self.bpms.is_empty() {
             self.bpms.push(Segment { row: 0, value: 60.0 });
         }
         // Etterna treats the first BPM as starting at row 0.
         self.bpms[0].row = 0;
+    }
+
+    /// Beats where measure bars go, up to `end_beat` (NoteField::DrawBeatBars).
+    /// Etterna spaces bars `den/4` beats apart and a measure every `num`
+    /// bars, so a measure is `num * den / 4` beats; with no signature, 4/4.
+    pub fn measure_beats(&self, end_beat: f32) -> Vec<f32> {
+        let default = [(0, 4, 4)];
+        let sigs: &[(i32, i32, i32)] = if self.time_sigs.is_empty() { &default } else { &self.time_sigs };
+        let end_row = beat_to_row(end_beat);
+        let mut out = Vec::new();
+        for (i, &(row, num, den)) in sigs.iter().enumerate() {
+            let seg_end = sigs.get(i + 1).map_or(end_row, |s| s.0.min(end_row));
+            let step = (beat_to_row(den as f32 / 4.0) / 4).max(1) * 4 * num;
+            let mut r = row;
+            while r < seg_end {
+                out.push(row_to_beat(r));
+                r += step;
+            }
+        }
+        out
     }
 
     pub fn bpm_at_row(&self, row: i32) -> f32 {
@@ -311,5 +392,17 @@ mod tests {
         let t = td(&[(0.0, 60.0), (4.0, 120.0)], &[], 0.0);
         assert!((t.time_at_beat(8.0) - 6.0).abs() < 1e-5);
         assert!((t.beat_at_time(5.0).0 - 6.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn add_segment_rules() {
+        // later change on the same row wins; repeats of the current BPM vanish
+        let t = td(&[(0.0, 60.0), (4.0, 90.0), (4.0, 120.0), (8.0, 120.0), (12.0, 60.0)], &[], 0.0);
+        let rows: Vec<(i32, f32)> = t.bpms.iter().map(|s| (s.row, s.value)).collect();
+        assert_eq!(rows, vec![(0, 60.0), (beat_to_row(4.0), 120.0), (beat_to_row(12.0), 60.0)]);
+        // a zero stop on a stop's row deletes it
+        let t = td(&[(0.0, 60.0)], &[(4.0, 1.0), (4.0, 0.0), (8.0, 0.5)], 0.0);
+        assert_eq!(t.stops.len(), 1);
+        assert_eq!(t.stops[0].row, beat_to_row(8.0));
     }
 }

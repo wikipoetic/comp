@@ -96,6 +96,12 @@ impl Windows {
         }
     }
 
+    /// Etterna's default windows at a judge scale (rescoring a replay).
+    pub fn at_scale(scale: f32) -> Self {
+        let f = |s: f32| (s * scale).clamp(0.0, MISS_WINDOW_BEGIN_SEC);
+        Windows { w: [f(0.0225), f(0.045), f(0.09), f(0.135), f(0.18)], scale }
+    }
+
     /// Judge a tap `off` real seconds from the note (Player::Step).
     pub fn judge(&self, off: f32) -> Option<Tns> {
         let a = off.abs();
@@ -121,24 +127,26 @@ impl Windows {
 
     /// Etterna's judge number for this scale (J4 = 1.0).
     pub fn judge_name(&self) -> String {
-        const SCALES: [(f32, &str); 9] = [
-            (1.50, "J1"),
-            (1.33, "J2"),
-            (1.16, "J3"),
-            (1.00, "J4"),
-            (0.84, "J5"),
-            (0.66, "J6"),
-            (0.50, "J7"),
-            (0.33, "J8"),
-            (0.20, "Justice"),
-        ];
-        SCALES
+        JUDGES
             .iter()
             .find(|(s, _)| (s - self.scale).abs() < 0.005)
             .map(|(_, n)| n.to_string())
             .unwrap_or_else(|| format!("x{:.2}", self.scale))
     }
 }
+
+/// Etterna's judges, J1..Justice, as timing window scales.
+pub const JUDGES: [(f32, &str); 9] = [
+    (1.50, "J1"),
+    (1.33, "J2"),
+    (1.16, "J3"),
+    (1.00, "J4"),
+    (0.84, "J5"),
+    (0.66, "J6"),
+    (0.50, "J7"),
+    (0.33, "J8"),
+    (0.20, "Justice"),
+];
 
 /// Grade.cpp GetGradeFromPercent.
 pub fn grade(pc: f32, mid_grades: bool) -> (&'static str, &'static str) {

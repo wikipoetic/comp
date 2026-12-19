@@ -1,7 +1,9 @@
 //! Songs and charts from .ssc / .sm files, loaded the way NotesLoaderSSC /
 //! NotesLoaderSM and NoteDataUtil::LoadFromSMNoteDataString do.
 
+pub mod dwi;
 pub mod msd;
+pub mod osu;
 pub mod timing;
 
 use anyhow::{bail, Context, Result};
@@ -100,6 +102,7 @@ pub fn columns_for(steps_type: &str) -> Option<usize> {
         "kb7-single" => 7,
         "be-mu-single" | "beat-single5" => 6,
         "beat-single7" => 8,
+        "popn-nine" => 9,
         _ => return None,
     })
 }
@@ -236,6 +239,21 @@ fn apply_timing_tag(td: &mut TimingData, tag: &str, val: &str) -> bool {
         "DELAYS" => td.delays = parse_segments(val, false),
         "WARPS" => td.warps = parse_segments(val, true),
         "FAKES" => td.fakes = parse_segments(val, true),
+        "TIMESIGNATURES" => {
+            // SMLoader::ProcessTimeSignatures: beat=num=den, both >= 1.
+            td.time_sigs = val
+                .split(',')
+                .filter_map(|p| {
+                    let v: Vec<&str> = p.split('=').map(str::trim).collect();
+                    if v.len() < 3 {
+                        return None;
+                    }
+                    let beat: f32 = v[0].parse().ok()?;
+                    let (num, den): (i32, i32) = (v[1].parse().ok()?, v[2].parse().ok()?);
+                    (beat >= 0.0 && num >= 1 && den >= 1).then(|| (beat_to_row(beat), num, den))
+                })
+                .collect()
+        }
         "LABELS" => {
             td.labels = val
                 .split(',')
@@ -296,26 +314,29 @@ fn find_by_ext(dir: &Path, exts: &[&str], hint: Option<&str>) -> Option<PathBuf>
     files.into_iter().next()
 }
 
-/// The chart file Etterna would load from a song folder: .ssc beats .sm.
+/// The chart file Etterna would load from a song folder: .ssc, then .sm,
+/// then .dwi, then the first .osu (an osu! folder loads all its .osu files).
 pub fn find_chart_file(dir: &Path) -> Option<PathBuf> {
     let mut ssc = None;
     let mut sm = None;
+    let mut dwi = None;
     for e in std::fs::read_dir(dir).ok()?.filter_map(|e| e.ok()) {
         let p = e.path();
         match p.extension().map(|x| x.to_string_lossy().to_lowercase()).as_deref() {
             Some("ssc") if ssc.is_none() => ssc = Some(p),
             Some("sm") if sm.is_none() => sm = Some(p),
+            Some("dwi") if dwi.is_none() => dwi = Some(p),
             _ => {}
         }
     }
-    ssc.or(sm)
+    ssc.or(sm).or(dwi).or_else(|| osu::files(dir).into_iter().next())
 }
 
 impl Song {
     /// Load a song from a folder or a .sm/.ssc file.
     pub fn load(path: &Path) -> Result<Song> {
         let file = if path.is_dir() {
-            find_chart_file(path).with_context(|| format!("no .ssc/.sm in {}", path.display()))?
+            find_chart_file(path).with_context(|| format!("no .ssc/.sm/.dwi/.osu in {}", path.display()))?
         } else {
             path.to_path_buf()
         };
@@ -323,7 +344,7 @@ impl Song {
         let bytes = std::fs::read(&file).with_context(|| format!("reading {}", file.display()))?;
         let text = String::from_utf8_lossy(&bytes);
         let ext = file.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-        let tags = msd::parse(&text);
+        let tags = if ext == "osu" { Vec::new() } else { msd::parse(&text) };
         let mut song = Song {
             dir: dir.clone(),
             file: file.clone(),
@@ -343,8 +364,14 @@ impl Song {
         let mut bg_tag = String::new();
         let mut banner_tag = String::new();
         let mut cur: Option<Chart> = None;
+        if ext == "dwi" {
+            music_tag = dwi::load(&mut song, &tags);
+        }
+        if ext == "osu" {
+            music_tag = osu::load(&mut song, &dir);
+        }
 
-        for t in &tags {
+        for t in tags.iter().filter(|_| ext != "dwi") {
             let tag = t.name();
             let val = t.params[1..].join(":");
             if ext == "ssc" {
@@ -430,7 +457,13 @@ impl Song {
         }
         song.music = resolve(&dir, &music_tag).or_else(|| find_by_ext(&dir, &AUDIO_EXT, None));
         song.background = resolve(&dir, &bg_tag).or_else(|| find_by_ext(&dir, &IMAGE_EXT, Some("bg")));
-        song.banner = resolve(&dir, &banner_tag);
+        song.banner = resolve(&dir, &banner_tag).or_else(|| {
+            // no #BANNER: a picture named like a banner ("bn", "banner")
+            find_by_ext(&dir, &IMAGE_EXT, Some("bn")).filter(|p| {
+                let n = p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+                n.contains("bn") || n.contains("banner")
+            })
+        });
         Ok(song)
     }
 
@@ -469,9 +502,18 @@ mod tests {
     fn song(text: &str) -> Song {
         let dir = std::env::temp_dir().join(format!("etterna-rs-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let f = dir.join("t.sm");
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let f = dir.join(format!("t{}.sm", N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
         std::fs::write(&f, text).unwrap();
         Song::load(&f).unwrap()
+    }
+
+    #[test]
+    fn time_signatures_space_measures() {
+        let s = song("#TITLE:T;#OFFSET:0;#BPMS:0=120;#TIMESIGNATURES:0=4=4,8=3=4,14=7=8,x=1;\n#NOTES:\n dance-single:\n :\n Hard:\n 10:\n 0,0,0,0,0:\n1000\n,\n0001\n;\n");
+        assert_eq!(s.timing.time_sigs, vec![(0, 4, 4), (384, 3, 4), (672, 7, 8)]);
+        let m = s.timing.measure_beats(40.0);
+        assert_eq!(&m[..6], &[0.0, 4.0, 8.0, 11.0, 14.0, 28.0]);
     }
 
     #[test]

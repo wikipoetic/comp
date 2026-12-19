@@ -43,12 +43,81 @@ pub struct ColumnSkin {
     pub roll_cap: Part,
     pub mine: Part,
     pub lift: Part,
+    /// "Tap Explosion Dim": the flash on a hit.
+    pub tap_explosion: Part,
+    /// "Hold Explosion": shown while a hold is held.
+    pub hold_explosion: Part,
+}
+
+/// One ghost-arrow command (`W1Command=diffuse,...;zoom,1;linear,0.06;zoom,1.1;linear,0.06;diffusealpha,0`):
+/// colour, the zoom it grows to and how long each half lasts.
+#[derive(Debug, Clone, Copy)]
+pub struct Flash {
+    pub color: [f32; 4],
+    pub zoom_from: f32,
+    pub zoom_to: f32,
+    pub grow: f32,
+    pub fade: f32,
+}
+
+impl Default for Flash {
+    fn default() -> Self {
+        Flash { color: [1.0; 4], zoom_from: 1.0, zoom_to: 1.1, grow: 0.06, fade: 0.06 }
+    }
+}
+
+impl Flash {
+    fn parse(cmd: &str) -> Option<Flash> {
+        let mut f = Flash { grow: 0.0, fade: 0.0, zoom_to: 1.0, ..Default::default() };
+        let mut any = false;
+        let mut linears = 0;
+        for part in cmd.split(';') {
+            let mut it = part.split(',').map(str::trim);
+            let name = it.next().unwrap_or("").to_lowercase();
+            let nums: Vec<f32> = it.filter_map(|v| v.parse().ok()).collect();
+            match (name.as_str(), nums.len()) {
+                ("diffuse", n) if n >= 3 => {
+                    f.color = [nums[0], nums[1], nums[2], nums.get(3).copied().unwrap_or(1.0)];
+                    any = true;
+                }
+                ("zoom", n) if n >= 1 => {
+                    if linears == 0 {
+                        f.zoom_from = nums[0];
+                        f.zoom_to = nums[0];
+                    } else {
+                        f.zoom_to = nums[0];
+                    }
+                }
+                ("linear" | "accelerate" | "decelerate" | "sleep", n) if n >= 1 => {
+                    if linears == 0 {
+                        f.grow = nums[0];
+                    } else {
+                        f.fade += nums[0];
+                    }
+                    linears += 1;
+                }
+                _ => {}
+            }
+        }
+        if linears == 1 {
+            // a single tween both grows and fades
+            f.fade = f.grow;
+            f.grow = 0.0;
+        }
+        (any && f.grow + f.fade > 0.0).then_some(f)
+    }
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct NoteSkinSpec {
     pub name: String,
     pub columns: Vec<ColumnSkin>,
+    /// [GhostArrowDim] W1..W5 then Held (index 5).
+    pub flashes: [Option<Flash>; 6],
+    /// NoteDisplay StopDrawingHoldBodyOffsetFromTail (px at 64 size).
+    pub hold_body_tail_offset: f32,
+    /// NoteDisplay HoldLetGoGrayPercent.
+    pub let_go_gray: f32,
 }
 
 struct SkinDir {
@@ -138,7 +207,7 @@ impl Resolver {
                 for f in &d.files {
                     let ext = f.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
                     if ext == "redir" && split_name(f).0 == *cand {
-                        if let Ok(t) = std::fs::read_to_string(f) {
+                        if let Ok(t) = crate::config::read_text(f) {
                             let target = t.lines().next().unwrap_or("").trim().to_string();
                             if !target.is_empty() {
                                 let r = self.find(&target, depth + 1, false);
@@ -153,7 +222,7 @@ impl Resolver {
                 for f in &d.files {
                     let ext = f.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
                     if ext == "lua" && split_name(f).0 == *cand {
-                        if let Ok(t) = std::fs::read_to_string(f) {
+                        if let Ok(t) = crate::config::read_text(f) {
                             let mut out = Vec::new();
                             for refname in lua_texture_refs(&t) {
                                 out.extend(self.find(&refname, depth + 1, false).into_iter().take(1));
@@ -244,17 +313,50 @@ impl NoteSkinSpec {
     pub fn load(skin_dir: &Path, buttons: &[&str]) -> Self {
         let game_dir = skin_dir.parent().map(Path::to_path_buf).unwrap_or_default();
         let root = game_dir.parent().map(Path::to_path_buf).unwrap_or_default();
+        // NoteSkinManager's chain: the skin, then each [Global]
+        // FallbackNoteSkin in turn ("common" = NoteSkins/common/common).
         let mut dirs = Vec::new();
-        dirs.extend(SkinDir::new(skin_dir.to_path_buf(), false));
-        if skin_dir.file_name().map(|n| n != "default").unwrap_or(true) {
-            dirs.extend(SkinDir::new(game_dir.join("default"), false));
+        let mut next = Some(skin_dir.to_path_buf());
+        while let Some(d) = next.take() {
+            if dirs.len() > 6 || dirs.iter().any(|x: &SkinDir| x.dir == d) {
+                break;
+            }
+            let fb = crate::config::ini::Ini::load(&d.join("metrics.ini"))
+                .ok()
+                .and_then(|ini| ini.get("Global", "FallbackNoteSkin").map(|v| v.trim().to_string()));
+            dirs.extend(SkinDir::new(d.clone(), false));
+            next = match fb.as_deref() {
+                Some(f) if f.eq_ignore_ascii_case("common") => None,
+                Some("") => None,
+                Some(f) => Some(game_dir.join(f)),
+                None if d.file_name().map(|n| n != "default").unwrap_or(true) => Some(game_dir.join("default")),
+                None => None,
+            };
         }
         dirs.extend(SkinDir::new(root.join("common").join("common"), true));
 
-        // metrics.ini colour spacing (skin first, then default)
+        // metrics.ini: the skin overrides its fallbacks
         let mut color_spacing_y = BTreeMap::new();
+        let mut flashes: [Option<Flash>; 6] = [None; 6];
+        let mut hold_body_tail_offset = 0.0;
+        let mut let_go_gray = 0.25;
         for d in dirs.iter().rev() {
             if let Ok(ini) = crate::config::ini::Ini::load(&d.dir.join("metrics.ini")) {
+                if let Some(sec) = ini.section("GhostArrowDim") {
+                    for (i, k) in ["W1Command", "W2Command", "W3Command", "W4Command", "W5Command", "HeldCommand"].iter().enumerate() {
+                        if let Some(v) = sec.get(*k) {
+                            flashes[i] = Flash::parse(v);
+                        }
+                    }
+                }
+                if let Some(sec) = ini.section("NoteDisplay") {
+                    if let Some(v) = sec.get("StopDrawingHoldBodyOffsetFromTail").and_then(|v| v.trim().parse().ok()) {
+                        hold_body_tail_offset = v;
+                    }
+                    if let Some(v) = sec.get("HoldLetGoGrayPercent").and_then(|v| v.trim().parse().ok()) {
+                        let_go_gray = v;
+                    }
+                }
                 if let Some(sec) = ini.section("NoteDisplay") {
                     for (k, v) in sec {
                         if let Some(el) = k.strip_suffix("NoteColorTextureCoordSpacingY") {
@@ -267,11 +369,13 @@ impl NoteSkinSpec {
             }
         }
 
-        let skin_lua = std::fs::read_to_string(skin_dir.join("NoteSkin.lua")).unwrap_or_default();
+        let skin_lua = crate::config::read_text(skin_dir.join("NoteSkin.lua")).unwrap_or_default();
         let rotate = lua::parse_assigned_table(&skin_lua, ".Rotate");
         let parts_to_rotate = lua::parse_assigned_table(&skin_lua, ".PartsToRotate");
         let button_redir = lua::parse_assigned_table(&skin_lua, ".ButtonRedir")
-            .or_else(|| lua::parse_assigned_table(&skin_lua, ".RedirTable"));
+            .or_else(|| lua::parse_assigned_table(&skin_lua, ".RedirTable"))
+            .or_else(|| lua::scan_string_table(&skin_lua, ".ButtonRedir"))
+            .or_else(|| lua::scan_string_table(&skin_lua, ".RedirTable"));
         let has_rotate_table = rotate.is_some();
 
         let resolver = Resolver { dirs, color_spacing_y };
@@ -301,8 +405,13 @@ impl NoteSkinSpec {
                 .as_ref()
                 .and_then(|t| t.get(button))
                 .and_then(|v| v.as_str())
-                .unwrap_or(if button_redir.is_some() { button } else { "Down" })
-                .to_string();
+                .map(str::to_string)
+                .unwrap_or_else(|| {
+                    // dance skins draw every column from Down's files; other
+                    // games (pump, kb7) name files after each button
+                    let own = !resolver.find(&format!("{button} Tap Note"), 0, true).is_empty();
+                    if button_redir.is_some() || own { button.to_string() } else { "Down".to_string() }
+                });
             let get = |elements: &[&str], rot_part: &str| -> Part {
                 // The skin's own files first, for every alternative element,
                 // before falling back to default/common.
@@ -329,11 +438,16 @@ impl NoteSkinSpec {
                 roll_cap: get(&["Roll BottomCap Active", "Hold BottomCap Active"], "Roll BottomCap"),
                 mine: get(&["Tap Mine"], "Tap Mine"),
                 lift: get(&["Tap Lift"], "Tap Lift"),
+                tap_explosion: get(&["Tap Explosion Dim", "Tap Explosion Bright"], "Tap Explosion Dim"),
+                hold_explosion: get(&["Hold Explosion"], "Hold Explosion"),
             });
         }
         NoteSkinSpec {
             name: skin_dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
             columns,
+            flashes,
+            hold_body_tail_offset,
+            let_go_gray,
         }
     }
 }
@@ -351,6 +465,30 @@ mod tests {
             split_name(Path::new("Down Hold Body Active (res 63x1).png")),
             ("down hold body active".into(), 1, 1, false)
         );
+    }
+    #[test]
+    fn ghost_commands() {
+        let f = Flash::parse("diffuse,0.25,1,1,1;zoom,1;linear,0.06;zoom,1.1;linear,0.06;diffusealpha,0").unwrap();
+        assert_eq!(f.color, [0.25, 1.0, 1.0, 1.0]);
+        assert!((f.zoom_to - 1.1).abs() < 1e-6 && (f.grow - 0.06).abs() < 1e-6 && (f.fade - 0.06).abs() < 1e-6);
+        assert!(Flash::parse("").is_none());
+    }
+    #[test]
+    fn other_games_find_their_files() {
+        // read-only look at the user's Etterna skins, when present
+        let root = Path::new("C:/Games/Etterna/NoteSkins");
+        for (game, buttons) in [("kb7", &["Key1", "Key2", "Key3", "Key4", "Key5", "Key6", "Key7"][..]), ("pump", &["DownLeft", "UpLeft", "Center", "UpRight", "DownRight"][..])] {
+            let dir = root.join(game).join("default");
+            if !dir.is_dir() {
+                continue;
+            }
+            let spec = NoteSkinSpec::load(&dir, buttons);
+            for (b, c) in buttons.iter().zip(&spec.columns) {
+                assert!(c.tap.sprite.is_some(), "{game} {b} tap");
+            }
+        }
+        let t = lua::scan_string_table("ret.RedirTable = {\n Key1 = \"Key\",\n Key4 = X(\"P2\") and \"Space\" or \"Key\",\n}", ".RedirTable").unwrap();
+        assert_eq!(t.get("Key4").and_then(|v| v.as_str()), Some("Key"));
     }
     #[test]
     fn lua_refs() {

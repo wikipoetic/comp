@@ -24,6 +24,8 @@ pub struct Keymap {
     pub effect_down: Vec<KeyCode>,
     /// Device names we could not map (joystick buttons, unknown keys).
     pub unmapped: Vec<String>,
+    /// The whole file, for other games' sections.
+    ini: Ini,
 }
 
 impl Keymap {
@@ -33,23 +35,8 @@ impl Keymap {
     }
 
     pub fn from_ini(ini: &Ini, game: &str) -> Self {
-        let mut km = Keymap::default();
-        let mut read = |button: &str| -> Vec<KeyCode> {
-            let mut out = Vec::new();
-            if let Some(v) = ini.get(game, &format!("1_{button}")) {
-                for slot in v.split(':') {
-                    let slot = slot.trim();
-                    if slot.is_empty() {
-                        continue;
-                    }
-                    match device_to_keycode(slot) {
-                        Some(k) => out.push(k),
-                        None => km.unmapped.push(slot.to_string()),
-                    }
-                }
-            }
-            out
-        };
+        let mut km = Keymap { ini: ini.clone(), ..Keymap::default() };
+        let mut read = |button: &str| -> Vec<KeyCode> { read_button(ini, game, 1, button, &mut km.unmapped) };
         let lanes: Vec<_> = DANCE_LANES.iter().map(|b| read(b)).collect();
         let back = read("Back");
         let start = read("Start");
@@ -83,6 +70,49 @@ impl Keymap {
         }
         km
     }
+
+    /// The keys for each column of a style: its game's Keymaps.ini section,
+    /// or Etterna's AutoMappings for that game when nothing there is bound.
+    pub fn lanes_for(&self, style: &crate::style::Style) -> Vec<Vec<KeyCode>> {
+        let mut junk = Vec::new();
+        let lanes: Vec<Vec<KeyCode>> = style.inputs.iter().map(|&(pad, b)| read_button(&self.ini, style.game, pad, b, &mut junk)).collect();
+        let bound = |pad: u8| style.inputs.iter().zip(&lanes).any(|(i, l)| i.0 == pad && !l.is_empty());
+        let (p1, p2) = (bound(1), bound(2));
+        if style.game == "dance" && style.cols() == 4 && !p1 {
+            return self.lanes.clone();
+        }
+        style
+            .inputs
+            .iter()
+            .zip(lanes)
+            .map(|(&(pad, b), l)| {
+                let any = if pad == 1 { p1 } else { p2 };
+                if any {
+                    l
+                } else {
+                    style.auto.iter().filter(|a| a.0 == pad && a.1 == b).map(|a| a.2).collect()
+                }
+            })
+            .collect()
+    }
+}
+
+/// `<pad>_<button>` of a game section: every slot that names a key.
+fn read_button(ini: &Ini, game: &str, pad: u8, button: &str, unmapped: &mut Vec<String>) -> Vec<KeyCode> {
+    let mut out = Vec::new();
+    if let Some(v) = ini.get(game, &format!("{pad}_{button}")) {
+        for slot in v.split(':') {
+            let slot = slot.trim();
+            if slot.is_empty() {
+                continue;
+            }
+            match device_to_keycode(slot) {
+                Some(k) => out.push(k),
+                None => unmapped.push(slot.to_string()),
+            }
+        }
+    }
+    out
 }
 
 /// `Key_x` → KeyCode, following RageInputDevice.cpp's names. Printable keys
@@ -165,6 +195,86 @@ pub fn device_to_keycode(dev: &str) -> Option<KeyCode> {
     Some(k)
 }
 
+/// KeyCode → its Keymaps.ini name (`Key_z`, `Key_left ctrl`), the way
+/// RageInputDevice.cpp writes it.
+pub fn keycode_to_device(k: KeyCode) -> Option<String> {
+    use KeyCode::*;
+    let named = match k {
+        Period => ".",
+        Comma => ",",
+        Semicolon => ";",
+        Space => "space",
+        Delete => "delete",
+        Backslash => "\\",
+        Backspace => "backspace",
+        Tab => "tab",
+        Enter => "enter",
+        Pause => "pause",
+        Escape => "escape",
+        LeftControl => "left ctrl",
+        RightControl => "right ctrl",
+        LeftShift => "left shift",
+        RightShift => "right shift",
+        LeftAlt => "left alt",
+        RightAlt => "right alt",
+        LeftSuper => "left meta",
+        RightSuper => "right meta",
+        Menu => "menu",
+        NumLock => "num lock",
+        ScrollLock => "scroll lock",
+        CapsLock => "caps lock",
+        PrintScreen => "prtsc",
+        Up => "up",
+        Down => "down",
+        Left => "left",
+        Right => "right",
+        Insert => "insert",
+        Home => "home",
+        End => "end",
+        PageUp => "pgup",
+        PageDown => "pgdn",
+        Kp0 => "KP 0",
+        Kp1 => "KP 1",
+        Kp2 => "KP 2",
+        Kp3 => "KP 3",
+        Kp4 => "KP 4",
+        Kp5 => "KP 5",
+        Kp6 => "KP 6",
+        Kp7 => "KP 7",
+        Kp8 => "KP 8",
+        Kp9 => "KP 9",
+        KpDivide => "KP /",
+        KpMultiply => "KP *",
+        KpSubtract => "KP -",
+        KpAdd => "KP +",
+        KpDecimal => "KP .",
+        KpEqual => "KP =",
+        KpEnter => "KP enter",
+        Slash => "/",
+        GraveAccent => "`",
+        Minus => "-",
+        Equal => "=",
+        LeftBracket => "[",
+        RightBracket => "]",
+        Apostrophe => "'",
+        _ => "",
+    };
+    if !named.is_empty() {
+        return Some(format!("Key_{named}"));
+    }
+    for n in 1..=16u8 {
+        if fkey(n) == Some(k) {
+            return Some(format!("Key_F{n}"));
+        }
+    }
+    for c in ('a'..='z').chain('0'..='9') {
+        if char_key(c) == Some(k) {
+            return Some(format!("Key_{c}"));
+        }
+    }
+    None
+}
+
 fn fkey(n: u8) -> Option<KeyCode> {
     use KeyCode::*;
     Some(match n {
@@ -245,5 +355,15 @@ mod tests {
         assert_eq!(km.lanes[3], vec![KeyCode::Slash]);
         assert_eq!(km.back, vec![KeyCode::Escape]);
         assert_eq!(km.restart, vec![KeyCode::GraveAccent]);
+        let double = crate::style::Style::for_steps_type("dance-double").unwrap();
+        let l = km.lanes_for(double);
+        assert_eq!(l[3], vec![KeyCode::Slash]);
+        // nothing bound for player 2: Etterna's keypad defaults
+        assert_eq!(l[4], vec![KeyCode::Kp4]);
+        for k in [KeyCode::Z, KeyCode::Slash, KeyCode::Kp4, KeyCode::LeftControl, KeyCode::F11, KeyCode::Period, KeyCode::Key7] {
+            assert_eq!(device_to_keycode(&keycode_to_device(k).unwrap()), Some(k), "{k:?}");
+        }
+                let kb7 = km.lanes_for(crate::style::Style::for_steps_type("kb7-single").unwrap());
+        assert_eq!(kb7[3], vec![KeyCode::Space]);
     }
 }

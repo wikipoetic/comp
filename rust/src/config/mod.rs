@@ -1,10 +1,13 @@
 //! Everything read from an existing Etterna/comp install. Read-only: this
-//! never writes into the install.
+//! never writes into the install. Settings changed in the port go to our
+//! own file (overrides.rs) and are layered on top.
 
 pub mod ini;
 pub mod keymaps;
 pub mod modifiers;
+pub mod overrides;
 pub mod prefs;
+pub mod presets;
 pub mod profile;
 
 use anyhow::{bail, Result};
@@ -24,6 +27,48 @@ pub struct GameConfig {
     pub profile: Profile,
     pub modifiers: Modifiers,
     pub noteskins: Vec<String>,
+    pub overrides: overrides::Overrides,
+    /// comp_settings/themeConfig.lua (global, not per profile)
+    pub theme_root: std::collections::BTreeMap<String, crate::lua::LuaValue>,
+    /// comp_settings/compConfig.lua (global comp settings: Skin, Font, ...)
+    pub comp_root: std::collections::BTreeMap<String, crate::lua::LuaValue>,
+    /// What the install itself says, before overrides.
+    base_prefs: Preferences,
+    base_keymap: ini::Ini,
+    base_profile_name: String,
+}
+
+/// Rebirth's theme_config defaults (themeConfig.lua `global`).
+pub const THEME_DEFAULTS: &[(&str, f64)] = &[
+    ("TipType", 1.0), ("ShowVisualizer", 1.0), ("FallbackToAverageColorBG", 1.0), ("StaticBackgrounds", 0.0),
+    ("ShowBanners", 1.0), ("VideoBanners", 1.0), ("WheelPosition", 1.0), ("WheelBanners", 1.0), ("WheelSpeed", 15.0),
+    ("MeasureLines", 0.0), ("PlayTitleMusic", 1.0), ("PlaySongSelectBGM", 1.0),
+];
+
+fn read_lua_table(path: PathBuf) -> std::collections::BTreeMap<String, crate::lua::LuaValue> {
+    read_text(path)
+        .ok()
+        .and_then(|t| match crate::lua::parse_return(&t) {
+            Some(crate::lua::LuaValue::Table(m)) => Some(m),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+fn lua_num(v: Option<&crate::lua::LuaValue>) -> Option<f64> {
+    match v? {
+        crate::lua::LuaValue::Bool(b) => Some(*b as i32 as f64),
+        crate::lua::LuaValue::Num(n) => Some(*n),
+        _ => None,
+    }
+}
+
+fn str_num(v: &str) -> Option<f64> {
+    match v.trim() {
+        "true" => Some(1.0),
+        "false" => Some(0.0),
+        x => x.parse().ok(),
+    }
 }
 
 impl GameConfig {
@@ -42,33 +87,179 @@ impl GameConfig {
         };
         let game = prefs.current_game.clone();
         let keymap_path = save_dir.join("Keymaps.ini");
-        let keymap = if keymap_path.exists() {
-            Keymap::load(&keymap_path, &game)?
-        } else {
-            Keymap::from_ini(&ini::Ini::default(), &game)
-        };
+        let base_keymap = if keymap_path.exists() { ini::Ini::load(&keymap_path)? } else { ini::Ini::default() };
+        let keymap = Keymap::from_ini(&base_keymap, &game);
         let profile = Profile::load(&save_dir, &prefs.default_profile_p1, &game);
         let noteskins = list_dirs(&game_dir.join("NoteSkins").join(&game));
-
-        // Etterna applies the profile's modifiers on top of the global default.
-        let mut modstr = prefs.default_modifiers.clone();
-        if let Some(pm) = &profile.default_modifiers {
-            if !modstr.is_empty() {
-                modstr.push_str(", ");
-            }
-            modstr.push_str(pm);
-        }
-        let modifiers = Modifiers::parse(&modstr, &noteskins);
-
-        Ok(GameConfig {
+        let theme_root = read_lua_table(save_dir.join("comp_settings").join("themeConfig.lua"));
+        let comp_root = read_lua_table(save_dir.join("comp_settings").join("compConfig.lua"));
+        let base_profile_name = profile.display_name.clone();
+        let mut cfg = GameConfig {
             game_dir,
             save_dir,
+            base_prefs: prefs.clone(),
+            base_keymap,
             prefs,
             keymap,
             profile,
-            modifiers,
+            modifiers: Modifiers::default(),
             noteskins,
-        })
+            overrides: overrides::Overrides::load(),
+            theme_root,
+            comp_root,
+            base_profile_name,
+        };
+        cfg.rebuild();
+        Ok(cfg)
+    }
+
+    /// Re-apply the port's settings over what the install holds.
+    fn rebuild(&mut self) {
+        self.prefs = self.base_prefs.with_overrides(&self.overrides.prefs);
+        self.profile.theme = profile::ThemePlayerConfig::from_root(&self.profile.player_root, "4K", &self.overrides.player);
+        // Etterna applies the profile's modifiers on top of the global default.
+        let mut modstr = self.prefs.default_modifiers.clone();
+        let pm = self.overrides.mods.get(&self.prefs.current_game).cloned().or_else(|| self.profile.default_modifiers.clone());
+        if let Some(pm) = pm {
+            if !modstr.is_empty() {
+                modstr.push_str(", ");
+            }
+            modstr.push_str(&pm);
+        }
+        self.modifiers = Modifiers::parse(&modstr, &self.noteskins);
+        self.profile.display_name = self.overrides.comp.get(&format!("ProfileName.{}", self.profile.id)).cloned().unwrap_or_else(|| self.base_profile_name.clone());
+        self.keymap = Keymap::from_ini(&self.keymap_ini(), &self.prefs.current_game);
+    }
+
+    /// Keymaps.ini with the port's key changes on top.
+    pub fn keymap_ini(&self) -> ini::Ini {
+        let mut ini = self.base_keymap.clone();
+        for (k, v) in &self.overrides.keymaps {
+            if let Some((game, key)) = k.split_once('.') {
+                ini.set(game, key, v);
+            }
+        }
+        ini
+    }
+
+    /// Bind a game button (`1_Left`, `1_Back`, ...) of `game` to the
+    /// Keymaps.ini value `value` (`Key_z::Key_x`), in the port's settings.
+    pub fn set_keymap(&mut self, game: &str, key: &str, value: &str) {
+        let base = self.base_keymap.get(game, key).unwrap_or("");
+        let k = format!("{game}.{key}");
+        if value == base {
+            self.overrides.keymaps.remove(&k);
+        } else {
+            self.overrides.keymaps.insert(k, value.to_string());
+        }
+        self.commit();
+    }
+
+    /// Drop the port's key changes.
+    pub fn reset_keymaps(&mut self) {
+        self.overrides.keymaps.clear();
+        self.commit();
+    }
+
+    fn commit(&mut self) {
+        self.rebuild();
+        if let Err(e) = self.overrides.save() {
+            eprintln!("settings: could not save: {e:#}");
+        }
+    }
+
+    /// Change a Preferences.ini [Options] value (kept in the port's settings).
+    pub fn set_pref(&mut self, key: &str, value: impl Into<String>) {
+        self.overrides.prefs.insert(key.to_string(), value.into());
+        self.commit();
+    }
+
+    /// Change a playerConfig.lua value (`ReceptorSize`, `GameplaySizes.NoteFieldWidth`, ...).
+    /// A layout key without a keymode (`GameplaySizes.NoteFieldWidth`) applies
+    /// to every keymode, so it drops the per-keymode values a preset set.
+    pub fn set_player(&mut self, key: &str, value: impl Into<String>) {
+        for prefix in ["GameplayXYCoordinates.", "GameplaySizes."] {
+            if let Some(name) = key.strip_prefix(prefix).filter(|n| !n.contains('.')) {
+                self.overrides.player.retain(|k, _| !(k.starts_with(prefix) && k.ends_with(&format!(".{name}")) && k.len() > prefix.len() + name.len() + 1));
+            }
+        }
+        self.overrides.player.insert(key.to_string(), value.into());
+        self.commit();
+    }
+
+    /// Replace the player's modifiers for the current game.
+    pub fn set_modifiers(&mut self, m: &Modifiers) {
+        self.overrides.mods.insert(self.prefs.current_game.clone(), m.to_mod_string());
+        self.commit();
+    }
+
+    /// Change a compConfig.lua value (AccentColor, ...).
+    pub fn set_comp(&mut self, key: &str, value: impl Into<String>) {
+        self.overrides.comp.insert(key.to_string(), value.into());
+        self.commit();
+    }
+
+    /// A themeConfig.lua switch (Rebirth's theme_config defaults when unset).
+    pub fn theme_on(&self, key: &str) -> bool {
+        self.theme_num(key) != 0.0
+    }
+
+    /// A themeConfig.lua `global` value (bools as 0/1).
+    pub fn theme_num(&self, key: &str) -> f64 {
+        if let Some(v) = self.overrides.theme.get(key).and_then(|v| str_num(v)) {
+            return v;
+        }
+        let global = match self.theme_root.get("global") {
+            Some(crate::lua::LuaValue::Table(g)) => lua_num(g.get(key)),
+            _ => None,
+        };
+        global
+            .or_else(|| lua_num(self.theme_root.get(key)))
+            .or_else(|| THEME_DEFAULTS.iter().find(|d| d.0 == key).map(|d| d.1))
+            .unwrap_or(0.0)
+    }
+
+    /// A compConfig.lua value as text (port setting, else comp's file).
+    pub fn comp_str(&self, key: &str) -> Option<String> {
+        if let Some(v) = self.overrides.comp.get(key) {
+            return Some(v.clone());
+        }
+        // "Theme.Colors": a key of a nested table
+        let mut parts = key.split('.');
+        let mut v = self.comp_root.get(parts.next()?)?;
+        for p in parts {
+            match v {
+                crate::lua::LuaValue::Table(t) => v = t.get(p)?,
+                _ => return None,
+            }
+        }
+        match v {
+            crate::lua::LuaValue::Str(s) => Some(s.clone()),
+            crate::lua::LuaValue::Bool(b) => Some(b.to_string()),
+            crate::lua::LuaValue::Num(n) => Some(n.to_string()),
+            _ => None,
+        }
+    }
+
+    /// A compConfig.lua switch, `default` when neither the port nor comp set it.
+    pub fn comp_on(&self, key: &str, default: bool) -> bool {
+        self.comp_str(key).and_then(|v| str_num(&v)).map(|v| v != 0.0).unwrap_or(default)
+    }
+
+    pub fn set_theme(&mut self, key: &str, value: impl Into<String>) {
+        self.overrides.theme.insert(key.to_string(), value.into());
+        self.commit();
+    }
+
+    /// Drop every port setting, back to what comp's Save says.
+    pub fn reset_overrides(&mut self) {
+        self.overrides.prefs.clear();
+        self.overrides.player.clear();
+        self.overrides.mods.clear();
+        self.overrides.comp.clear();
+        self.overrides.theme.clear();
+        self.overrides.keymaps.clear();
+        self.commit();
     }
 
     /// Songs folders in the order Etterna scans them.
@@ -81,6 +272,8 @@ impl GameConfig {
             let base = if d.is_absolute() { d.clone() } else { self.game_dir.join(d) };
             dirs.push(base.join("Songs"));
         }
+        // the port's own (map imports)
+        dirs.push(overrides::data_dir().join("Songs"));
         let mut seen = Vec::new();
         dirs.retain(|d| {
             let key = d.to_string_lossy().to_lowercase();
@@ -92,7 +285,16 @@ impl GameConfig {
     }
 
     pub fn noteskin_dir(&self) -> Option<PathBuf> {
-        let base = self.game_dir.join("NoteSkins").join(&self.prefs.current_game);
+        self.noteskin_dir_for(&self.prefs.current_game)
+    }
+
+    /// The chosen noteskin in a game's folder, else that game's default.
+    /// Solo has no folder of its own and borrows dance's.
+    pub fn noteskin_dir_for(&self, game: &str) -> Option<PathBuf> {
+        let mut base = self.game_dir.join("NoteSkins").join(game);
+        if !base.is_dir() && game == "solo" {
+            base = self.game_dir.join("NoteSkins").join("dance");
+        }
         let name = self.modifiers.noteskin.clone().unwrap_or_else(|| "default".into());
         let dir = base.join(&name);
         if dir.is_dir() {
@@ -102,6 +304,42 @@ impl GameConfig {
             d.is_dir().then_some(d)
         }
     }
+
+    /// This config with the player's positions and sizes for another
+    /// keymode ("6K", "7K", ...), as Rebirth keeps them per keymode.
+    pub fn for_keymode(&self, keymode: &str) -> GameConfig {
+        let mut c = self.clone();
+        c.profile.theme = profile::ThemePlayerConfig::from_root(&c.profile.player_root, keymode, &c.overrides.player);
+        c
+    }
+
+    /// comp's "4K Only" (Preference Comp4KOnly): hide other keymodes.
+    pub fn only_4k(&self) -> bool {
+        self.prefs.raw.get("Comp4KOnly").map(|v| v.trim() == "1" || v.trim().eq_ignore_ascii_case("true")).unwrap_or(false)
+    }
+
+    /// Steps types the song wheel lists: the current game's styles, or
+    /// just 4K with comp's filter on.
+    pub fn shown_steps_types(&self) -> Vec<&'static str> {
+        let mut v = crate::style::steps_types_for_game(&self.prefs.current_game);
+        if v.is_empty() {
+            v = crate::style::steps_types_for_game("dance");
+        }
+        if self.only_4k() {
+            v.retain(|st| crate::chart::columns_for(st) == Some(4));
+        }
+        v
+    }
+}
+
+/// A text file Etterna wrote. Those aren't always UTF-8 (song names from
+/// Latin-1 charts end up raw in Etterna.xml), so bad bytes become U+FFFD
+/// instead of failing the whole read.
+pub fn read_text(path: impl AsRef<std::path::Path>) -> std::io::Result<String> {
+    std::fs::read(path).map(|b| match String::from_utf8(b) {
+        Ok(s) => s,
+        Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+    })
 }
 
 pub fn list_dirs(path: &Path) -> Vec<String> {

@@ -57,6 +57,26 @@ impl Ini {
             .map(|(_, kv)| kv.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect())
     }
 
+    /// Set (or add) `key` in `section`; an empty value removes it.
+    pub fn set(&mut self, section: &str, key: &str, value: &str) {
+        let i = match self.sections.iter().position(|(n, _)| n.eq_ignore_ascii_case(section)) {
+            Some(i) => i,
+            None => {
+                self.sections.push((section.to_string(), Vec::new()));
+                self.sections.len() - 1
+            }
+        };
+        let kv = &mut self.sections[i].1;
+        match kv.iter().position(|(k, _)| k == key) {
+            Some(j) if value.is_empty() => {
+                kv.remove(j);
+            }
+            Some(j) => kv[j].1 = value.to_string(),
+            None if value.is_empty() => {}
+            None => kv.push((key.to_string(), value.to_string())),
+        }
+    }
+
     pub fn get(&self, section: &str, key: &str) -> Option<&str> {
         self.sections
             .iter()

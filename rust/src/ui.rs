@@ -1,0 +1,386 @@
+//! comp's look: palette, fonts and layout units, matching
+//! Themes/comp/Scripts/36 comp_ui.lua. Layout numbers are in comp's 1080p
+//! units (`px(v) = v * SCREEN_HEIGHT / 1080`), so values copied from the
+//! theme files work unchanged at any window size.
+//!
+//! Text sizes are comp's nominal sizes: `U.text{zoom = z(s)}` is size s,
+//! `large = true` doubles it (the 48px font with the same z()). Fonts are
+//! Inter Medium / SemiBold, the TTFs comp's bitmap fonts are made from.
+
+use macroquad::prelude::*;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, Receiver, Sender};
+
+pub const BASE: Color = hex(0x0b0b0c);
+pub const SURFACE: Color = hex(0x141416);
+pub const SURFACE2: Color = hex(0x1c1c1f);
+pub const LINE: Color = hex(0x26262b);
+pub const TEXT: Color = hex(0xececef);
+pub const DIM: Color = hex(0x8d8d96);
+pub const FAINT: Color = hex(0x55555c);
+pub const GOOD: Color = hex(0x9be3a6);
+pub const BAD: Color = hex(0xf39a9a);
+/// comp's default accent (pastel pink); the player's own is read from compConfig.
+pub const DEFAULT_ACCENT: u32 = 0xF4B6C8;
+
+pub const fn hex(c: u32) -> Color {
+    Color { r: ((c >> 16) & 0xff) as f32 / 255.0, g: ((c >> 8) & 0xff) as f32 / 255.0, b: (c & 0xff) as f32 / 255.0, a: 1.0 }
+}
+
+pub fn alpha(c: Color, a: f32) -> Color {
+    Color { a, ..c }
+}
+
+/// Difficulty colours (Rebirth's defaults, which comp keeps).
+pub fn diff_color(d: &str) -> Color {
+    hex(match d {
+        "Beginner" => 0x66ccff,
+        "Easy" => 0x099948,
+        "Medium" => 0xddaa00,
+        "Hard" => 0xff6666,
+        "Challenge" => 0xc97bff,
+        _ => 0x666666,
+    })
+}
+
+pub fn diff_short(d: &str) -> &'static str {
+    match d {
+        "Beginner" => "BG",
+        "Easy" => "EZ",
+        "Medium" => "NM",
+        "Hard" => "HD",
+        "Challenge" => "IN",
+        _ => "ED",
+    }
+}
+
+/// comp's eval judgment colours.
+pub fn judge_color(i: usize) -> Color {
+    hex([0x9ad8ff, 0xf4e28c, 0x8ee39a, 0x6fb3f2, 0xd58cf2, 0xf38b8b][i.min(5)])
+}
+
+/// U.spaced: "MSD" -> "M S D".
+pub fn spaced(s: &str) -> String {
+    s.to_uppercase().chars().map(|c| c.to_string()).collect::<Vec<_>>().join(" ")
+}
+
+/// comp's rate text: "%.2f" with one trailing zero dropped, then "x".
+pub fn rate_text(r: f32) -> String {
+    let s = format!("{r:.2}");
+    let s = if s.ends_with('0') { &s[..s.len() - 1] } else { &s[..] };
+    format!("{s}x")
+}
+
+const INTER: &[u8] = include_bytes!("../../tools/fonts/inter/Inter-Medium.ttf");
+const INTER_BOLD: &[u8] = include_bytes!("../../tools/fonts/inter/Inter-SemiBold.ttf");
+const LOGO: &[u8] = include_bytes!("../../Themes/comp/Graphics/comp logo.png");
+
+/// Inter's cap height / em; comp's 24px font has a 14px cap height.
+const EM_PER_NOMINAL: f32 = (14.0 / 24.0) / 0.727;
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Align {
+    Left,
+    Center,
+    Right,
+}
+
+pub struct Ui {
+    regular: Font,
+    bold: Font,
+    pub logo: Texture2D,
+    pub accent: Color,
+    /// comp's theme: accent-coloured things follow its gradient or pulse
+    pub theme: crate::comp_theme::Theme,
+    /// px per 1080p unit
+    pub s: f32,
+    pub images: ImageCache,
+    /// System font for text Inter has no glyphs for (Japanese titles, ★),
+    /// loaded the first time such text is drawn.
+    fallback: std::cell::OnceCell<Option<Font>>,
+}
+
+/// Text Inter can't draw: CJK, kana, hangul, fullwidth forms, most symbols.
+fn needs_fallback(t: &str) -> bool {
+    t.chars().any(|c| matches!(c as u32, 0x2190..=0x2BFF | 0x2E80..=0xD7FF | 0xF900..=0xFAFF | 0xFE30..=0xFE4F | 0xFF00..=0xFFEF | 0x1F000..))
+}
+
+impl Ui {
+    pub fn new(accent: Color) -> Ui {
+        let regular = load_ttf_font_from_bytes(INTER).expect("embedded Inter");
+        let bold = load_ttf_font_from_bytes(INTER_BOLD).expect("embedded Inter SemiBold");
+        let logo = Texture2D::from_file_with_format(LOGO, Some(ImageFormat::Png));
+        logo.set_filter(FilterMode::Linear);
+        let theme = crate::comp_theme::Theme { colors: vec![accent], ..Default::default() };
+        Ui { regular, bold, logo, accent, theme, s: 1.0, images: ImageCache::new(), fallback: std::cell::OnceCell::new() }
+    }
+
+    /// Use comp's theme (and skin) from the settings.
+    pub fn set_theme(&mut self, cfg: &crate::config::GameConfig) {
+        self.theme = crate::comp_theme::Theme::from_cfg(cfg);
+        self.accent = self.theme.accent();
+    }
+
+    /// The theme's colour for an accent-coloured thing at screen x (pixels);
+    /// None for any other colour or a solid theme.
+    fn painted(&self, c: Color, x_px: f32) -> Option<Color> {
+        if self.theme.mode == crate::comp_theme::Mode::Solid || (c.r, c.g, c.b) != (self.accent.r, self.accent.g, self.accent.b) {
+            return None;
+        }
+        let k = self.theme.color_for(x_px / screen_width().max(1.0), get_time());
+        Some(Color { a: c.a, ..k })
+    }
+
+    /// Call once per frame.
+    pub fn begin(&mut self) {
+        self.s = screen_height() / 1080.0;
+        self.images.poll();
+    }
+
+    /// Screen width in 1080p units.
+    pub fn w(&self) -> f32 {
+        screen_width() / self.s
+    }
+    pub fn h(&self) -> f32 {
+        1080.0
+    }
+
+    pub fn rect(&self, x: f32, y: f32, w: f32, h: f32, c: Color) {
+        let (x, y, w, h) = (x * self.s, y * self.s, w * self.s, h * self.s);
+        match (self.painted(c, x), self.painted(c, x + w)) {
+            (Some(c0), Some(c1)) => gradient_rect(x, y, w, h, c0, c1),
+            _ => draw_rectangle(x, y, w, h, c),
+        }
+    }
+
+    pub fn rect_lines(&self, x: f32, y: f32, w: f32, h: f32, t: f32, c: Color) {
+        draw_rectangle_lines(x * self.s, y * self.s, w * self.s, h * self.s, t * self.s, c);
+    }
+
+    /// The font to draw `t` with: Inter, or a Windows CJK font when Inter
+    /// lacks its characters.
+    fn font_for(&self, t: &str, bold: bool) -> &Font {
+        if needs_fallback(t) {
+            let f = self.fallback.get_or_init(|| {
+                let dir = std::path::Path::new(r"C:\Windows\Fonts");
+                ["YuGothM.ttc", "meiryo.ttc", "msgothic.ttc", "msyh.ttc", "malgun.ttf"]
+                    .iter()
+                    .filter_map(|n| std::fs::read(dir.join(n)).ok())
+                    .find_map(|b| load_ttf_font_from_bytes(&b).ok())
+            });
+            if let Some(f) = f {
+                return f;
+            }
+        }
+        if bold { &self.bold } else { &self.regular }
+    }
+
+    fn params(&self, t: &str, size: f32, bold: bool, color: Color) -> TextParams<'_> {
+        let em = (size * EM_PER_NOMINAL * self.s).round().max(5.0);
+        TextParams { font: Some(self.font_for(t, bold)), font_size: em as u16, color, ..Default::default() }
+    }
+
+    /// Width of `t` in units.
+    pub fn measure(&self, t: &str, size: f32, bold: bool) -> f32 {
+        let p = self.params(t, size, bold, WHITE);
+        measure_text(t, p.font, p.font_size, 1.0).width / self.s
+    }
+
+    /// Text vertically centred on y (comp's valign 0.5), squeezed
+    /// horizontally to `max` units like SM's maxwidth.
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_ex(&self, t: &str, x: f32, y: f32, size: f32, color: Color, align: Align, max: Option<f32>, bold: bool) {
+        if t.is_empty() {
+            return;
+        }
+        let color = self.painted(color, x * self.s).unwrap_or(color);
+        let mut p = self.params(t, size, bold, color);
+        let mut w = self.measure(t, size, bold);
+        if let Some(m) = max {
+            if w > m && w > 0.0 {
+                p.font_scale_aspect = m / w;
+                w = m;
+            }
+        }
+        let x0 = match align {
+            Align::Left => x,
+            Align::Center => x - w / 2.0,
+            Align::Right => x - w,
+        };
+        let cap = p.font_size as f32 * 0.727;
+        draw_text_ex(t, x0 * self.s, y * self.s + cap / 2.0, p);
+    }
+
+    /// U.text: normal font, left aligned.
+    pub fn text(&self, t: &str, x: f32, y: f32, size: f32, color: Color) {
+        self.text_ex(t, x, y, size, color, Align::Left, None, false);
+    }
+    /// The 48px font at z(size): twice the size.
+    pub fn large(&self, t: &str, x: f32, y: f32, size: f32, color: Color, align: Align, max: Option<f32>) {
+        self.text_ex(t, x, y, size * 2.0, color, align, max, false);
+    }
+
+    /// Screen-pixel text for gameplay (baseline at y, size = font px).
+    pub fn draw_px(&self, t: &str, x: f32, y: f32, size: f32, color: Color) {
+        draw_text_ex(t, x, y, TextParams { font: Some(self.font_for(t, false)), font_size: size.round().max(5.0) as u16, color, ..Default::default() });
+    }
+    /// Screen-pixel text anchored like an SM BitmapText: `ha`/`va` 0 = left/top,
+    /// 0.5 = centre, 1 = right/bottom. `max` squashes it to fit, like maxwidth.
+    /// `size` is the font's nominal pixel height. Returns the drawn width.
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_px(&self, t: &str, x: f32, y: f32, size: f32, color: Color, ha: f32, va: f32, max: Option<f32>, bold: bool) -> f32 {
+        if t.is_empty() || size < 1.0 {
+            return 0.0;
+        }
+        let color = self.painted(color, x).unwrap_or(color);
+        let font = self.font_for(t, bold);
+        let fs = size.round().clamp(4.0, 400.0) as u16;
+        let d = measure_text(t, Some(font), fs, 1.0);
+        let sx = match max {
+            Some(m) if d.width > m && m > 0.0 => m / d.width,
+            _ => 1.0,
+        };
+        let w = d.width * sx;
+        // centre on the cap height so valign matches SM's text box
+        let cap = size * 0.72;
+        let top = y - va * cap;
+        draw_text_ex(t, x - ha * w, top + cap, TextParams { font: Some(font), font_size: fs, font_scale: 1.0, font_scale_aspect: sx, color, ..Default::default() });
+        w
+    }
+
+    pub fn measure_px(&self, t: &str, size: f32) -> f32 {
+        measure_text(t, Some(self.font_for(t, false)), size.round().max(5.0) as u16, 1.0).width
+    }
+
+    /// Draw an image covering (x,y,w,h), cropping what overflows.
+    pub fn image_cover(&self, tex: &Texture2D, x: f32, y: f32, w: f32, h: f32, tint: Color) {
+        let (tw, th) = (tex.width(), tex.height());
+        if tw <= 0.0 || th <= 0.0 {
+            return;
+        }
+        let box_ratio = w / h;
+        let (sw, sh) = if tw / th > box_ratio { (th * box_ratio, th) } else { (tw, tw / box_ratio) };
+        draw_texture_ex(tex, x * self.s, y * self.s, tint, DrawTextureParams {
+            dest_size: Some(vec2(w * self.s, h * self.s)),
+            source: Some(Rect::new((tw - sw) / 2.0, (th - sh) / 2.0, sw, sh)),
+            ..Default::default()
+        });
+    }
+
+    pub fn image(&self, tex: &Texture2D, x: f32, y: f32, w: f32, h: f32, tint: Color) {
+        draw_texture_ex(tex, x * self.s, y * self.s, tint, DrawTextureParams { dest_size: Some(vec2(w * self.s, h * self.s)), ..Default::default() });
+    }
+
+    /// Is the mouse inside (x,y,w,h)?
+    pub fn hover(&self, x: f32, y: f32, w: f32, h: f32) -> bool {
+        let (mx, my) = mouse_position();
+        let (mx, my) = (mx / self.s, my / self.s);
+        mx >= x && mx < x + w && my >= y && my < y + h
+    }
+
+    pub fn clicked(&self, x: f32, y: f32, w: f32, h: f32) -> bool {
+        is_mouse_button_pressed(MouseButton::Left) && self.hover(x, y, w, h)
+    }
+}
+
+/// A rectangle in screen pixels, `c0` on the left edge fading to `c1` on the right.
+pub fn gradient_rect(x: f32, y: f32, w: f32, h: f32, c0: Color, c1: Color) {
+    let v = |px: f32, py: f32, c: Color| macroquad::models::Vertex::new(px, py, 0.0, 0.0, 0.0, c);
+    draw_mesh(&Mesh {
+        vertices: vec![v(x, y, c0), v(x + w, y, c1), v(x + w, y + h, c1), v(x, y + h, c0)],
+        indices: vec![0, 1, 2, 0, 2, 3],
+        texture: None,
+    });
+}
+
+/// Read the player's accent from Save/comp_settings/compConfig.lua.
+pub fn accent_from_save(save_dir: &Path) -> Color {
+    let p = save_dir.join("comp_settings").join("compConfig.lua");
+    let Ok(text) = crate::config::read_text(p) else { return hex(DEFAULT_ACCENT) };
+    let Some(crate::lua::LuaValue::Table(t)) = crate::lua::parse_return(&text) else { return hex(DEFAULT_ACCENT) };
+    t.get("AccentColor")
+        .and_then(|v| v.as_str())
+        .and_then(|s| u32::from_str_radix(s.trim_start_matches('#').get(..6)?, 16).ok())
+        .map(hex)
+        .unwrap_or(hex(DEFAULT_ACCENT))
+}
+
+// ---------------------------------------------------------------- images
+
+enum Slot {
+    Loading,
+    Ready(Texture2D),
+    Failed,
+}
+
+/// Pictures decode on a worker thread; only the texture upload happens in
+/// the frame. Least recently used ones are dropped past `CAP`.
+pub struct ImageCache {
+    slots: HashMap<PathBuf, (Slot, u64)>,
+    tx: Sender<PathBuf>,
+    rx: Receiver<(PathBuf, Option<Image>)>,
+    tick: u64,
+}
+
+const CAP: usize = 96;
+
+impl ImageCache {
+    fn new() -> Self {
+        let (tx, worker_rx) = channel::<PathBuf>();
+        let (worker_tx, rx) = channel();
+        std::thread::Builder::new()
+            .name("image-decode".into())
+            .spawn(move || {
+                while let Ok(p) = worker_rx.recv() {
+                    let img = std::fs::read(&p).ok().and_then(|b| Image::from_file_with_format(&b, None).ok());
+                    if worker_tx.send((p, img)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .expect("spawn image thread");
+        ImageCache { slots: HashMap::new(), tx, rx, tick: 0 }
+    }
+
+    fn poll(&mut self) {
+        self.tick += 1;
+        // upload at most a few per frame to keep frames even
+        for _ in 0..4 {
+            let Ok((p, img)) = self.rx.try_recv() else { break };
+            let slot = match img {
+                Some(i) => {
+                    let t = Texture2D::from_image(&i);
+                    t.set_filter(FilterMode::Linear);
+                    Slot::Ready(t)
+                }
+                None => Slot::Failed,
+            };
+            self.slots.insert(p, (slot, self.tick));
+        }
+        if self.slots.len() > CAP {
+            let mut v: Vec<(PathBuf, u64)> = self.slots.iter().filter(|(_, (s, _))| !matches!(s, Slot::Loading)).map(|(k, (_, t))| (k.clone(), *t)).collect();
+            v.sort_by_key(|(_, t)| *t);
+            for (k, _) in v.into_iter().take(self.slots.len() - CAP) {
+                self.slots.remove(&k);
+            }
+        }
+    }
+
+    /// The texture if it's ready; otherwise starts loading it.
+    pub fn get(&mut self, p: &Path) -> Option<Texture2D> {
+        let tick = self.tick;
+        match self.slots.get_mut(p) {
+            Some((Slot::Ready(t), used)) => {
+                *used = tick;
+                Some(t.clone())
+            }
+            Some(_) => None,
+            None => {
+                self.slots.insert(p.to_path_buf(), (Slot::Loading, tick));
+                let _ = self.tx.send(p.to_path_buf());
+                None
+            }
+        }
+    }
+}
