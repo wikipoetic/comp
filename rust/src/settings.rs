@@ -1097,6 +1097,7 @@ fn pages() -> Vec<Page> {
         open_button("Upload Scores", "Send every personal best set in the port that EtternaOnline doesn't have yet.", "upload"),
     ];
     let comp_extras = vec![
+        open_button("Skin Editor", "Change how notes and receptors look: colour lanes or snaps, receptor size, long note width, hit lighting, playfield width. Save a copy of any noteskin to edit it.", "skin"),
         open_button("Theme", "Pick a theme or make your own: up to four colours, still or moving gradients, with a colour picker.", "theme"),
         open_button("Discord Rich Presence", "Choose what Discord shows while you play: map, rate, MSD, dans, your own text. With a live preview.", "discord"),
         open_button("Look Up a Player", "Type an EtternaOnline username to see that player's dan estimate, worked out from their online scores.", "lookup"),

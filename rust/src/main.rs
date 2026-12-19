@@ -1,5 +1,4 @@
 // Work in progress port: some fields are read now and used later.
-#![allow(dead_code)]
 
 mod accuracy;
 mod arrow_effects;
@@ -25,6 +24,7 @@ mod lua;
 mod menu;
 mod minacalc;
 mod noteskin;
+mod osk;
 mod nps;
 mod online;
 mod play;
@@ -32,6 +32,7 @@ mod profile_screen;
 mod replay;
 mod scores;
 mod settings;
+mod skin_editor;
 mod stats;
 mod stats_screen;
 mod style;

@@ -336,18 +336,24 @@ mod tests {
 
     #[test]
     fn measure_runs() {
-        // 8 fast measures between slow ones, then a burst ends the run
+        // 8 fast measures between slow ones, then a burst ends the run. The
+        // run must be over 62.5% of the peak (15 NPS) to count, as in
+        // measurecounter.lua: a 20 NPS burst would drop it
         let mut loot = vec![2.0; 4];
         loot.extend([10.0; 8]);
-        loot.push(20.0);
+        loot.push(15.0);
         loot.extend([2.0; 4]);
         let mut mc = MeasureCounter::new(&loot);
         assert_eq!(mc.runs.len(), 1);
-        assert_eq!((mc.runs[0].0, mc.runs[0].1), (5, 8));
+        // the measure that breaks the slow run doesn't start the next one
+        // (Rebirth's loop moves on), so the run is measures 6..12
+        assert_eq!((mc.runs[0].0, mc.runs[0].1), (6, 7));
         mc.update(4.0 * 4.0);
-        assert_eq!(mc.text().as_deref(), Some("0 / 8"));
-        mc.update(4.0 * 7.0 + 1.0);
-        assert_eq!(mc.text().as_deref(), Some("3 / 8"));
+        assert_eq!(mc.text(), None);
+        mc.update(4.0 * 5.0);
+        assert_eq!(mc.text().as_deref(), Some("0 / 7"));
+        mc.update(4.0 * 8.0 + 1.0);
+        assert_eq!(mc.text().as_deref(), Some("3 / 7"));
         mc.update(4.0 * 13.0);
         assert_eq!(mc.text(), None);
     }

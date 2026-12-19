@@ -120,12 +120,6 @@ pub fn status(key: &str) -> Option<Status> {
     })
 }
 
-/// Uploads still waiting or on their way.
-pub fn pending() -> usize {
-    let q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
-    q.jobs.len() + q.status.values().filter(|s| matches!(s, Status::Sending)).count()
-}
-
 /// Queues a score. False if it went up before or is already queued.
 pub fn submit(cfg: &GameConfig, job: Job) -> bool {
     let oc = OnlineConfig::from_cfg(cfg);

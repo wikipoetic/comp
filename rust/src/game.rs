@@ -214,22 +214,55 @@ struct Tex {
     tex: Texture2D,
 }
 
-struct Skin {
+pub(crate) struct Skin {
     spec: NoteSkinSpec,
     tex: HashMap<PathBuf, Tex>,
     /// NoteFieldHeight / NoteFieldWidth: sprites stretch with the column
     hs: f32,
+    /// a comp skin's look (receptors on the hit line, lane colour, ...)
+    look: Option<crate::osk::Look>,
 }
 
 impl Skin {
     fn load(spec: NoteSkinSpec) -> Self {
+        Self::load_with(spec, HashMap::new(), None)
+    }
+
+    /// The noteskin the player chose for `game`: a comp skin, or one in the
+    /// game's NoteSkins folder.
+    pub(crate) fn for_cfg(cfg: &GameConfig, game: &str, buttons: &[&str]) -> Option<Self> {
+        let name = cfg.modifiers.noteskin.clone().unwrap_or_default();
+        let s = match crate::osk::find(&name) {
+            Some(comp) => {
+                let fb = cfg.game_dir.join("NoteSkins").join("dance").join("default");
+                let fb = fb.is_dir().then(|| NoteSkinSpec::load(&fb, buttons));
+                let b = crate::osk::build(&comp, buttons.len(), fb.as_ref())?;
+                Self::load_with(b.spec, b.images, Some(b.look))
+            }
+            None => Skin::load(NoteSkinSpec::load(&cfg.noteskin_dir_for(game)?, buttons)),
+        };
+        let th = &cfg.profile.theme;
+        let mut s = s;
+        s.hs = th.size("NoteFieldHeight") / th.size("NoteFieldWidth").max(0.01);
+        Some(s)
+    }
+
+    pub(crate) fn load_with(spec: NoteSkinSpec, images: HashMap<PathBuf, Image>, look: Option<crate::osk::Look>) -> Self {
         let mut tex = HashMap::new();
+        for (p, img) in images {
+            let t = Texture2D::from_image(&img);
+            t.set_filter(FilterMode::Linear);
+            tex.insert(p, Tex { tex: t });
+        }
         let mut want: Vec<&SpriteSpec> = Vec::new();
         for c in &spec.columns {
-            for p in [&c.tap, &c.receptor, &c.hold_head, &c.hold_body, &c.hold_cap, &c.roll_head, &c.roll_body, &c.roll_cap, &c.mine, &c.lift] {
+            for p in [&c.tap, &c.receptor, &c.hold_head, &c.hold_body, &c.hold_cap, &c.roll_head, &c.roll_body, &c.roll_cap, &c.mine, &c.lift, &c.tap_explosion, &c.hold_explosion] {
                 want.extend(p.sprite.iter());
                 want.extend(p.overlay.iter());
             }
+        }
+        if let Some(l) = &look {
+            want.extend(l.hint.iter().flatten());
         }
         for s in want {
             if tex.contains_key(&s.path) {
@@ -244,7 +277,74 @@ impl Skin {
                 None => eprintln!("noteskin: could not load {}", s.path.display()),
             }
         }
-        Skin { spec, tex, hs: 1.0 }
+        Skin { spec, tex, hs: 1.0, look }
+    }
+
+    pub(crate) fn set_hs(&mut self, hs: f32) {
+        self.hs = hs;
+    }
+
+    /// Drawn height of a part `size` px wide (0 without a picture).
+    fn part_h(&self, part: &Part, size: f32) -> f32 {
+        let Some(sp) = &part.sprite else { return 0.0 };
+        let Some(t) = self.tex.get(&sp.path) else { return 0.0 };
+        let (fw, fh) = (t.tex.width() / sp.cols as f32, t.tex.height() / sp.rows as f32);
+        size * fh / fw.max(1.0) * self.hs
+    }
+
+    /// A note's size and centre: comp skins scale notes, and with the osu!
+    /// anchor a note lands with its edge on the line. `dir`: the side notes
+    /// come from (+1 below, -1 above).
+    fn note_at(&self, part: &Part, y: f32, size: f32, dir: f32) -> (f32, f32) {
+        match &self.look {
+            Some(l) => {
+                let size = size * l.note_zoom;
+                let y = if l.osu_anchor { y + dir * self.part_h(part, size) / 2.0 } else { y };
+                (y, size)
+            }
+            None => (y, size),
+        }
+    }
+
+    /// Long note body width.
+    fn body_size(&self, size: f32) -> f32 {
+        size * self.look.as_ref().map(|l| l.body_scale).unwrap_or(1.0)
+    }
+
+    /// Hit lighting width: tap (false) or hold (true).
+    fn light_size(&self, size: f32, hold: bool) -> f32 {
+        size * self.look.as_ref().map(|l| if hold { l.light_l } else { l.light_n }).unwrap_or(1.0)
+    }
+
+    /// The lane behind column `c` (comp skins' lane colour), full height.
+    fn draw_lane(&self, x: f32, size: f32, alpha: f32) {
+        if let Some(c) = self.look.as_ref().and_then(|l| l.lane) {
+            draw_rectangle(x - size / 2.0, 0.0, size, screen_height(), Color::new(c.r, c.g, c.b, c.a * alpha));
+        }
+    }
+
+    /// The receptor of column `c` at hit line `ry`. A comp skin's key sits
+    /// with its own point on the line (turned over when notes rise), with its
+    /// hit line picture; hidden receptors draw nothing (true).
+    #[allow(clippy::too_many_arguments)]
+    fn draw_receptor(&self, c: usize, x: f32, ry: f32, size: f32, pressed: bool, anim: f32, tint: Color, rot: f32, dir: f32) -> bool {
+        let part = &self.spec.columns[c.min(self.spec.columns.len() - 1)].receptor;
+        let pressed = pressed && part.overlay.is_some();
+        let Some(l) = &self.look else {
+            return self.draw_rot(part, pressed, x, ry, size, 0, anim, tint, false, rot);
+        };
+        if !l.show_keys {
+            return true;
+        }
+        if let Some(Some(h)) = l.hint.get(c) {
+            let hp = Part { sprite: Some(h.clone()), overlay: None, rotation: 0.0 };
+            self.draw(&hp, false, x, ry, size, 0, 0.0, tint, false);
+        }
+        let ks = size * l.key_zoom;
+        let kh = self.part_h(part, ks);
+        let kv = l.key_v.get(c).copied().unwrap_or(0.5);
+        let y = ry - dir * (0.5 - kv) * kh - dir * l.key_offset * size;
+        self.draw_rot(part, pressed, x, y, ks, 0, anim, tint, dir > 0.0, rot)
     }
 
     /// Draw a part centred at (x, y), `size` px square.
@@ -270,7 +370,9 @@ impl Skin {
         };
         let mut sy = 0.0;
         if sp.color_spacing_y > 0.0 {
-            sy = (quant as f32 * sp.color_spacing_y * th).rem_euclid(th);
+            // NoteColorType_Denominator clamps to the last colour (NoteDisplay)
+            let last = ((1.0 / sp.color_spacing_y).round() as usize).max(1) - 1;
+            sy = (quant.min(last) as f32 * sp.color_spacing_y * th).rem_euclid(th);
             frame = 0;
         }
         let fx = (frame % sp.cols) as f32 * fw;
@@ -338,7 +440,12 @@ impl Skin {
                 let fw = t.tex.width() / sp.cols as f32;
                 let fh = t.tex.height() / sp.rows as f32;
                 let ch = size * fh / fw * self.hs;
-                let cy = if dir > 0.0 { y1 } else { y1 - ch };
+                // comp skins centre the tail on the end unless it hangs past it
+                let cy = match &self.look {
+                    Some(l) if !l.tail_attached => y1 - ch / 2.0,
+                    _ if dir > 0.0 => y1,
+                    _ => y1 - ch,
+                };
                 draw_texture_ex(
                     &t.tex,
                     x - size / 2.0,
@@ -576,14 +683,7 @@ pub async fn gameplay(
     let windows = Windows::from_prefs(&cfg.prefs);
     let mods = cfg.modifiers.clone();
 
-    let skin = cfg
-        .noteskin_dir_for(style.game)
-        .map(|d| Skin::load(NoteSkinSpec::load(&d, &style.buttons())))
-        .map(|mut s| {
-            let th = &cfg.profile.theme;
-            s.hs = th.size("NoteFieldHeight") / th.size("NoteFieldWidth").max(0.01);
-            s
-        });
+    let skin = Skin::for_cfg(cfg, style.game, &style.buttons());
     let mut hud_assets = HudAssets::load(cfg);
 
     let bg = if cfg.prefs.show_backgrounds {
@@ -1045,9 +1145,8 @@ pub async fn gameplay(
             }
             let (x, ry) = (xpos(c, 0.0), ypos(c, 0.0));
             let drawn = skin.as_ref().map(|s| {
-                let part = &s.spec.columns[c.min(s.spec.columns.len() - 1)].receptor;
-                let pressed = lane_down[c] && part.overlay.is_some();
-                s.draw_rot(part, pressed, x, ry, size, 0, anim_beat, Color::new(1.0, 1.0, 1.0, recep_a), false, receptor_rot)
+                s.draw_lane(x, size, recep_a);
+                s.draw_receptor(c, x, ry, size, lane_down[c], anim_beat, Color::new(1.0, 1.0, 1.0, recep_a), receptor_rot, col_dir(c))
             });
             if drawn != Some(true) {
                 let a = if lane_down[c] { 0.9 } else { 0.4 };
@@ -1097,10 +1196,11 @@ pub async fn gameplay(
                 let y_body_end = y_end + dir * tail_off * f.m * f.zh * f.p;
                 if let (Some(s), Some(cs)) = (&skin, cs) {
                     let (body, cap) = if h.roll { (&cs.roll_body, &cs.roll_cap) } else { (&cs.hold_body, &cs.hold_cap) };
-                    s.draw_hold(body, cap, x, y_head, y_body_end, size, tint, dir);
+                    s.draw_hold(body, cap, x, y_head, y_body_end, s.body_size(size), tint, dir);
                     let head = if h.roll { &cs.roll_head } else { &cs.hold_head };
                     let rot = ae.get_rotation_z(n.beat, true);
-                    if !s.draw_rot(head, false, x, y_head, size, note_type(n.row), anim_beat, tint, false, rot) {
+                    let (hy, hs) = s.note_at(head, y_head, size, dir);
+                    if !s.draw_rot(head, false, x, hy, hs, note_type(n.row), anim_beat, tint, false, rot) {
                         fallback_arrow(x, y_head, size, n.col, columns, tint);
                     }
                 } else {
@@ -1127,7 +1227,8 @@ pub async fn gameplay(
                         NoteKind::Lift => &cs.lift,
                         _ => &cs.tap,
                     };
-                    s.draw_rot(part, false, x, y, size, quant, anim_beat, Color::new(1.0, 1.0, 1.0, a), false, rot)
+                    let (ny, ns) = if n.kind == NoteKind::Mine { (y, size) } else { s.note_at(part, y, size, col_dir(n.col)) };
+                    s.draw_rot(part, false, x, ny, ns, quant, anim_beat, Color::new(1.0, 1.0, 1.0, a), false, rot)
                 }
                 _ => false,
             };
@@ -1149,7 +1250,7 @@ pub async fn gameplay(
                 let cs = &s.spec.columns[c.min(s.spec.columns.len() - 1)];
                 let (x, receptor_y) = (xpos(c, 0.0), ypos(c, 0.0));
                 if holding[c] {
-                    s.draw(&cs.hold_explosion, false, x, receptor_y, size, 0, real * 8.0, WHITE, false);
+                    s.draw(&cs.hold_explosion, false, x, receptor_y, s.light_size(size, true), 0, real * 8.0, WHITE, false);
                 }
                 if let Some((at, fl)) = sess.hud.flashes[c] {
                     let e = real - at;
@@ -1160,7 +1261,7 @@ pub async fn gameplay(
                     };
                     if a > 0.0 {
                         let col = Color::new(fl.color[0], fl.color[1], fl.color[2], fl.color[3] * a);
-                        s.draw(&cs.tap_explosion, false, x, receptor_y, size * zoom, 0, 0.0, col, false);
+                        s.draw(&cs.tap_explosion, false, x, receptor_y, s.light_size(size, false) * zoom, 0, 0.0, col, false);
                     } else {
                         sess.hud.flashes[c] = None;
                     }
@@ -2286,5 +2387,107 @@ mod tests {
         let ry = f.y_at(-RECEPTOR_Y / f.m);
         assert!((ry - 96.55 * 1.5).abs() < 0.1, "receptor y {ry}");
         assert!((f.arrow_w() - 201.6).abs() < 0.01);
+    }
+}
+
+// ---------------------------------------------------------------- skin preview
+
+/// The skin editor's demo (comp's ScreenCompSkin): {beat, lane (1 = leftmost;
+/// negative counts from the right), hold beats}. Taps by snap, then long
+/// notes and chords.
+const DEMO: &[(f32, i32, f32)] = &[
+    (0.0, 1, 0.0), (1.0, 2, 0.0), (2.0, -2, 0.0), (3.0, -1, 0.0),
+    (4.0, 1, 0.0), (4.5, 2, 0.0), (5.0, -2, 0.0), (5.5, -1, 0.0),
+    (6.0, 1, 0.0), (6.0 + 1.0 / 3.0, 2, 0.0), (6.0 + 2.0 / 3.0, -2, 0.0), (7.0, -1, 0.0),
+    (7.5, 1, 0.0), (7.75, 2, 0.0), (8.0, -2, 0.0), (8.25, -1, 0.0),
+    (9.0, 1, 0.0), (9.0 + 1.0 / 6.0, 2, 0.0), (9.0 + 2.0 / 6.0, -2, 0.0), (9.5, -1, 0.0),
+    (10.0, 1, 0.0), (10.125, 2, 0.0), (10.25, -2, 0.0), (10.375, -1, 0.0),
+    (11.0, 1, 3.0), (11.5, -1, 0.0), (12.0, -2, 0.0), (12.5, -1, 0.0), (13.0, -2, 0.0),
+    (14.5, -1, 1.5), (14.5, 2, 0.0), (15.0, 1, 0.0), (15.5, 2, 0.0),
+    (17.0, 1, 1.0), (17.0, 2, 1.0), (17.0, -2, 1.0), (17.0, -1, 1.0),
+    (18.5, 1, 0.0), (18.5, -1, 0.0), (19.0, 2, 2.0), (19.5, -1, 0.0), (20.0, 1, 0.0), (20.5, -1, 0.0),
+];
+const DEMO_END: f32 = 22.5;
+const DEMO_LEAD: f32 = 4.0;
+const DEMO_BPM: f32 = 150.0;
+
+/// Draws `skin`'s field playing the demo, `cols` columns centred on `cx`,
+/// between `top` and `top + h` (pixels), columns `size` px wide.
+/// `t`: seconds since the preview started.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_preview(skin: &Skin, cols: usize, cx: f32, top: f32, h: f32, size: f32, t: f32, reverse: bool) {
+    let spb = 60.0 / DEMO_BPM;
+    let beat = (t / spb).rem_euclid(DEMO_END + DEMO_LEAD) - DEMO_LEAD;
+    let dir = if reverse { -1.0 } else { 1.0 };
+    let ry = if reverse { top + h * 0.8 } else { top + h * 0.2 };
+    let ppb = h * 0.75 / 3.0; // pixels per beat: about 3 beats on screen
+    let x_of = |c: usize| cx + (c as f32 - (cols as f32 - 1.0) / 2.0) * size;
+    let notes: Vec<(f32, usize, f32)> = DEMO
+        .iter()
+        .filter_map(|&(b, l, len)| {
+            let c = if l < 0 { cols as i32 + l } else { l - 1 };
+            (c >= 0 && (c as usize) < cols).then_some((b, c as usize, len))
+        })
+        .collect();
+    // lanes pressed: a hit in the last 0.08 s or a long note held
+    let mut down = vec![false; cols];
+    let mut holding = vec![false; cols];
+    let mut last_hit = vec![f32::MIN; cols];
+    for &(b, c, len) in &notes {
+        if b <= beat {
+            last_hit[c] = last_hit[c].max(b);
+            if beat < b + len.max(0.08 / spb) {
+                down[c] = true;
+                holding[c] = len > 0.0;
+            }
+        }
+    }
+    let alive = |y: f32| y > top - size && y < top + h + size;
+    for c in 0..cols {
+        skin.draw_lane(x_of(c), size, 1.0);
+        skin.draw_receptor(c, x_of(c), ry, size, down[c], beat, WHITE, 0.0, dir);
+    }
+    for &(b, c, len) in notes.iter().rev() {
+        let x = x_of(c);
+        let cs = &skin.spec.columns[c.min(skin.spec.columns.len() - 1)];
+        let quant = note_type((b * 48.0).round() as i32);
+        if len > 0.0 {
+            if beat > b + len {
+                continue;
+            }
+            let held = beat >= b;
+            let y_head = if held { ry } else { ry + dir * (b - beat) * ppb };
+            let y_end = ry + dir * (b + len - beat) * ppb;
+            if !alive(y_head) && !alive(y_end) {
+                continue;
+            }
+            skin.draw_hold(&cs.hold_body, &cs.hold_cap, x, y_head, y_end, skin.body_size(size), WHITE, dir);
+            let (hy, hs) = skin.note_at(&cs.hold_head, y_head, size, dir);
+            skin.draw(&cs.hold_head, false, x, hy, hs, quant, beat, WHITE, false);
+        } else {
+            if b <= beat {
+                continue;
+            }
+            let y = ry + dir * (b - beat) * ppb;
+            if alive(y) {
+                let (ny, ns) = skin.note_at(&cs.tap, y, size, dir);
+                skin.draw(&cs.tap, false, x, ny, ns, quant, beat, WHITE, false);
+            }
+        }
+    }
+    // hit lighting
+    for c in 0..cols {
+        let cs = &skin.spec.columns[c.min(skin.spec.columns.len() - 1)];
+        if holding[c] {
+            skin.draw(&cs.hold_explosion, false, x_of(c), ry, skin.light_size(size, true), 0, beat * 8.0, WHITE, false);
+        }
+        let e = (beat - last_hit[c]) * spb;
+        if let Some(fl) = skin.spec.flashes[0] {
+            if (0.0..fl.grow + fl.fade).contains(&e) {
+                let (zoom, a) = if e < fl.grow { (fl.zoom_from + (fl.zoom_to - fl.zoom_from) * e / fl.grow.max(1e-4), 1.0) } else { (fl.zoom_to, 1.0 - (e - fl.grow) / fl.fade.max(1e-4)) };
+                let col = Color::new(fl.color[0], fl.color[1], fl.color[2], fl.color[3] * a);
+                skin.draw(&cs.tap_explosion, false, x_of(c), ry, skin.light_size(size, false) * zoom, 0, 0.0, col, false);
+            }
+        }
     }
 }

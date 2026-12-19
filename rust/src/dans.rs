@@ -155,22 +155,6 @@ pub fn known(key: &str, rate: f32) -> bool {
     store().by_key.contains_key(&(key.to_string(), rate_key(rate)))
 }
 
-/// dan-calc is working on this one
-pub fn pending(key: &str, rate: f32) -> bool {
-    store().pending.contains(&(key.to_string(), rate_key(rate)))
-}
-
-/// Drops the requests not started yet (charts scrolled past).
-pub fn cancel_requests() {
-    let ids = crate::dancalc::cancel_all();
-    let mut st = store();
-    for id in ids {
-        if let Some(slot) = st.requests.remove(&id) {
-            st.pending.remove(&slot);
-        }
-    }
-}
-
 fn estimate_locked(st: &mut Store) -> &Estimate {
     if !st.estimate.as_ref().is_some_and(|(pg, g, _)| *pg == st.plays_gen && *g == st.gen) {
         let plays: Vec<PlayIn> = st.plays.iter().map(|p| p.0.clone()).collect();
@@ -179,11 +163,6 @@ fn estimate_locked(st: &mut Store) -> &Estimate {
         st.estimate = Some((st.plays_gen, st.gen, e));
     }
     &st.estimate.as_ref().unwrap().2
-}
-
-/// D.estimate over the player's plays (as of the last `Dans::tick`).
-pub fn player_estimate() -> Estimate {
-    estimate_locked(&mut store()).clone()
 }
 
 /// The player's dan and whether it is the LN one.
@@ -227,7 +206,6 @@ pub fn results_text(key: &str, rate: f32, wife_j4: f64, dir: &Path) -> Option<(S
 pub struct IndexProgress {
     pub indexed: usize,
     pub total: usize,
-    pub working: bool,
     pub workers: usize,
     /// the port is rating charts itself (off after a cancel)
     pub enabled: bool,
@@ -290,10 +268,6 @@ impl Dans {
         want(key, rate, dir)
     }
 
-    pub fn pending(&self, key: &str, rate: f32) -> bool {
-        pending(key, rate)
-    }
-
     /// Rice charts with a dan, (chartkey, rate, dan), by chartkey: what
     /// comp's lookup calibrates MSD against.
     pub fn rice_rated(&self) -> Vec<(String, f32, f32)> {
@@ -314,7 +288,7 @@ impl Dans {
 
     pub fn index_progress(&self) -> IndexProgress {
         let b = &self.builder;
-        IndexProgress { indexed: b.indexed, total: b.library.len(), working: b.enabled && (!b.todo.is_empty() || !b.in_flight.is_empty()), workers: crate::dancalc::index_workers(), enabled: b.enabled }
+        IndexProgress { indexed: b.indexed, total: b.library.len(), workers: crate::dancalc::index_workers(), enabled: b.enabled }
     }
 
     /// Stops rating the library (what is done stays); `resume` goes on.
@@ -408,25 +382,6 @@ impl Dans {
         badge_in(&self.badges, dan, ln)
     }
 
-    /// D.summaryText for the stats page
-    pub fn summary_text(&self) -> String {
-        let e = player_estimate();
-        let waiting = {
-            let st = store();
-            st.plays.iter().filter(|(p, _)| !st.by_key.contains_key(&(p.chartkey.clone(), rate_key(p.rate)))).count()
-        };
-        let pending = if waiting > 0 { format!("   ({waiting} plays waiting for chart dans)") } else { String::new() };
-        let Some(dan) = e.dan else {
-            return format!("Not enough clears yet ({} counted; a verdict needs {QUORUM}).{pending}", e.clears);
-        };
-        let parts: Vec<String> = (0..4).map(|k| format!("{} {}", TILE_NAMES[k], e.tiles[k].value.map(|v| format!("{v:.2}")).unwrap_or("-".into()))).collect();
-        let mut head = format!("{} ({dan:.2})", name_at(dan as f32, e.dan_ln));
-        if let (Some(_), Some(ln)) = (e.rice, e.ln) {
-            head.push_str(&format!("   {}", name_at(ln as f32, true)));
-        }
-        let held = e.weakest.map(|w| format!("   held back by {}", TILE_NAMES[w])).unwrap_or_default();
-        format!("{head}\n{}{held}{pending}", parts.join("   "))
-    }
 }
 
 

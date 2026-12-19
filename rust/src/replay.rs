@@ -357,9 +357,6 @@ impl Playback {
         }
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.events.is_empty()
-    }
 }
 
 /// Plays InputData back through the gameplay rules with no window, at the

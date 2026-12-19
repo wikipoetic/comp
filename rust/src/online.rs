@@ -43,8 +43,6 @@ pub struct OnlineConfig {
     pub enabled: bool,
     /// Preference BaseOnlineAPIUrl.
     pub base_url: String,
-    /// Saved login from playerConfig.lua (UserName, PasswordToken).
-    pub user: Option<String>,
     pub token: Option<Secret>,
 }
 
@@ -66,7 +64,6 @@ impl OnlineConfig {
         OnlineConfig {
             enabled,
             base_url,
-            user: cfg.profile.online_user.clone(),
             token: cfg.profile.online_token.clone(),
         }
     }
@@ -97,7 +94,6 @@ pub const SKILLSETS: [&str; 8] = ["overall", "stream", "jumpstream", "handstream
 pub struct UserInfo {
     pub username: String,
     pub country: String,
-    pub avatar: String,
     /// Same order as SKILLSETS.
     pub ratings: [f32; 8],
     pub ranks: [i64; 8],
@@ -117,13 +113,10 @@ pub enum UploadOutcome {
 #[derive(Debug, Clone, Default)]
 pub struct OnlineScore {
     pub username: String,
-    pub country: String,
-    pub player_rating: f32,
     /// 0..1, like Etterna's wife percent.
     pub wife: f32,
     pub rate: f32,
     pub overall: f32,
-    pub modifiers: String,
     pub datetime: String,
     pub tns: [i64; 6],
     pub max_combo: i64,
@@ -264,7 +257,6 @@ impl Client {
         let mut u = UserInfo {
             username: str_of(d, "username"),
             country: str_of(d, "country"),
-            avatar: str_of(d, "avatar"),
             ..Default::default()
         };
         if u.username.is_empty() {
@@ -294,12 +286,9 @@ impl Client {
                 let user = s.get("user").cloned().unwrap_or(Value::Null);
                 OnlineScore {
                     username: str_of(&user, "username"),
-                    country: str_of(&user, "country"),
-                    player_rating: f32_of(&user, "overall"),
                     wife: f32_of(s, "wife") / 100.0,
                     rate: f32_of(s, "rate"),
                     overall: f32_of(s, "overall"),
-                    modifiers: str_of(s, "modifiers"),
                     datetime: str_of(s, "datetime"),
                     tns: ["marvelous", "perfect", "great", "good", "bad", "miss"].map(|k| i64_of(s, k)),
                     max_combo: i64_of(s, "combo"),
@@ -320,7 +309,7 @@ pub enum Fetch<T> {
     Idle,
     Loading,
     Done(T),
-    Failed(String),
+    Failed,
 }
 
 #[derive(Debug, Default)]
@@ -363,13 +352,19 @@ impl Online {
             let r = c.server_version();
             s.lock().unwrap().server = match r {
                 Ok(v) => Fetch::Done(v),
-                Err(e) => Fetch::Failed(format!("{e:#}")),
+                Err(e) => {
+                    eprintln!("online: {e:#}");
+                    Fetch::Failed
+                }
             };
             let Ok(sess) = c.session() else { return };
             let r = c.user(&sess.username);
             s.lock().unwrap().user = match r {
                 Ok(u) => Fetch::Done(u),
-                Err(e) => Fetch::Failed(format!("{e:#}")),
+                Err(e) => {
+                    eprintln!("online: {e:#}");
+                    Fetch::Failed
+                }
             };
         });
     }
@@ -396,7 +391,7 @@ impl Online {
 
     /// The board was asked for and won't come.
     pub fn board_failed(&self, chartkey: &str) -> bool {
-        matches!(self.state.lock().unwrap().boards.get(chartkey), Some(Fetch::Failed(_) | Fetch::Done(None)))
+        matches!(self.state.lock().unwrap().boards.get(chartkey), Some(Fetch::Failed | Fetch::Done(None)))
     }
 
     /// Ask for a chart's leaderboard unless it is cached or on its way.
@@ -418,33 +413,15 @@ impl Online {
                 ck,
                 match r {
                     Ok(b) => Fetch::Done(b),
-                    Err(e) => Fetch::Failed(format!("{e:#}")),
+                    Err(e) => {
+                        eprintln!("online: {e:#}");
+                        Fetch::Failed
+                    }
                 },
             );
         });
     }
 
-    /// One status line for the menus.
-    pub fn status_line(&self) -> String {
-        let st = self.state.lock().unwrap();
-        let server = match &st.server {
-            Fetch::Idle => "not checked".to_string(),
-            Fetch::Loading => "checking…".to_string(),
-            Fetch::Done(v) => format!("up (game {v})"),
-            Fetch::Failed(e) => format!("unreachable: {e}"),
-        };
-        let host = self.client.cfg.base_url.trim_start_matches("https://").trim_start_matches("http://");
-        if !self.client.cfg.enabled {
-            return format!("Etterna Online off  ·  {host} {server}");
-        }
-        let acct = match (&st.session, &st.user) {
-            (None, _) => "not logged in".to_string(),
-            (Some(s), Fetch::Done(Some(u))) if u.ranks[0] > 0 => format!("{}  #{}  {:.2}", s.username, u.ranks[0], u.ratings[0]),
-            (Some(s), Fetch::Failed(e)) => format!("{}  ({e})", s.username),
-            (Some(s), _) => s.username.clone(),
-        };
-        format!("online · {acct}  ·  {host} {server}")
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -459,8 +436,6 @@ pub struct EoScore {
     pub song: String,
     pub artist: String,
     pub difficulty: String,
-    pub date: String,
-    pub judge: String,
     pub rate: f32,
     /// 0..1
     pub wife: f32,
@@ -575,8 +550,6 @@ fn lookup_fetch(state: Arc<Mutex<LookupStatus>>, username: String, gen: u64) {
                 wife: f32_of(s, "wife") / 100.0,
                 valid: s.get("valid").and_then(|v| v.as_bool()).unwrap_or(false),
                 cc: s.get("chord_cohesion").and_then(|v| v.as_bool()).unwrap_or(false),
-                judge: str_of(s, "judge"),
-                date: str_of(s, "datetime"),
                 ..Default::default()
             };
             for (i, k) in SKILLSETS.iter().enumerate() {

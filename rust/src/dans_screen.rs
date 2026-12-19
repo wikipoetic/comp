@@ -134,11 +134,6 @@ impl DanView {
         DanView { level: 7, variant: 0, skill: 0, any_rate: true, results: None, songs: 0, searched: None, cursor: 0, progress: (usize::MAX, 0, 0) }
     }
 
-    /// A search filters what Dans lists ("Dans •" in comp's nav).
-    pub fn active(&self) -> bool {
-        self.results.is_some()
-    }
-
     fn ln(&self) -> bool {
         SKILLS[self.skill].2
     }

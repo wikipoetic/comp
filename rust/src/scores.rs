@@ -97,7 +97,8 @@ impl ScoreDb {
         db
     }
 
-    /// An empty db that saves to `path` (tests).
+    /// An empty db that saves to `path`.
+    #[cfg(test)]
     pub fn at(path: PathBuf) -> Self {
         ScoreDb { path: Some(path), ..Default::default() }
     }

@@ -11,7 +11,7 @@ use crate::config::{GameConfig, Profile};
 use crate::downloads::{self, DownloadPrefs, Downloader, JobState, PackInfo};
 use crate::game;
 use crate::library::Library;
-use crate::online::{Fetch, Online, OnlineConfig, OnlineScore};
+use crate::online::{Fetch, Online, OnlineConfig};
 use crate::ui::{self, alpha, diff_color, diff_short, spaced, Align, Ui, BASE, DIM, FAINT, GOOD, BAD, LINE, SURFACE, SURFACE2, TEXT};
 use anyhow::Result;
 use macroquad::prelude::*;
@@ -46,6 +46,7 @@ enum Screen {
     Theme,
     Import,
     Discord,
+    SkinEditor,
 }
 
 /// comp's nav: label and the screen it opens (None: handled in top_bar)
@@ -157,6 +158,7 @@ struct App {
     theme_view: crate::comp_theme::ThemeView,
     import_view: crate::import_screen::ImportView,
     discord_view: crate::discord_screen::DiscordView,
+    skin_editor: crate::skin_editor::SkinEditor,
     /// when the Discord presence was last built (at most twice a second)
     discord_at: f64,
     snow: crate::comp_theme::Snow,
@@ -206,6 +208,7 @@ async fn main_loop(cfg: GameConfig) -> Result<()> {
             "theme" => Screen::Theme,
             "import" => Screen::Import,
             "discord" => Screen::Discord,
+            "skin" => Screen::SkinEditor,
             _ => Screen::Title,
         },
         search: String::new(),
@@ -245,6 +248,7 @@ async fn main_loop(cfg: GameConfig) -> Result<()> {
         theme_view: crate::comp_theme::ThemeView::new(),
         import_view: crate::import_screen::ImportView::new(),
         discord_view: crate::discord_screen::DiscordView::new(),
+        skin_editor: crate::skin_editor::SkinEditor::new(),
         discord_at: -1.0,
         snow: crate::comp_theme::Snow::new(),
     };
@@ -278,6 +282,7 @@ async fn main_loop(cfg: GameConfig) -> Result<()> {
             Screen::Theme => app.theme_screen(),
             Screen::Import => app.import_screen(),
             Screen::Discord => app.discord_screen(),
+            Screen::SkinEditor => app.skin_screen(),
         };
         app.discord_tick();
         app.draw_toasts();
@@ -342,14 +347,6 @@ fn ctrl() -> bool {
 fn mmss(secs: f32) -> String {
     let s = secs.max(0.0) as i64;
     format!("{}:{:02}", s / 60, s % 60)
-}
-
-fn bytes_text(b: u64) -> String {
-    if b >= 1 << 30 {
-        format!("{:.2} GB", b as f64 / (1u64 << 30) as f64)
-    } else {
-        format!("{:.0} MB", b as f64 / (1u64 << 20) as f64)
-    }
 }
 
 impl App {
@@ -665,6 +662,7 @@ impl App {
             Some("theme") => return Some(Some(Screen::Theme)),
             Some("import-maps") => return Some(Some(Screen::Import)),
             Some("discord") => return Some(Some(Screen::Discord)),
+            Some("skin") => return Some(Some(Screen::SkinEditor)),
             Some("upload") => self.upload_all(),
             Some(other) => self.toast(format!("{other} isn't ported yet"), true),
             None => {}
@@ -1474,30 +1472,6 @@ impl App {
         footer("Left/Right songs  ·  Enter play  ·  Up Up / Down Down difficulty  ·  rate: click it, EffectUp/Down, Ctrl+{ Ctrl+} for 0.01  ·  right click: pause music");
     }
 
-    /// (big text, small text) for the ONLINE column.
-    fn online_summary(&self, chartkey: &str) -> (String, String) {
-        if !self.online.cfg().enabled {
-            return ("off".into(), "Etterna Online is off".into());
-        }
-        let st = self.online.state.lock().unwrap();
-        let Some(me) = st.session.as_ref().map(|s| s.username.to_lowercase()) else {
-            return ("-".into(), "not logged in".into());
-        };
-        match st.boards.get(chartkey) {
-            Some(Fetch::Done(None)) => ("unranked".into(), "not on EtternaOnline".into()),
-            Some(Fetch::Done(Some(b))) => {
-                let mut seen = std::collections::HashSet::new();
-                let players: Vec<&OnlineScore> = b.iter().filter(|s| seen.insert(s.username.to_lowercase())).collect();
-                match players.iter().position(|s| s.username.to_lowercase() == me) {
-                    Some(i) => (format!("#{} of {}", i + 1, players.len()), format!("your best  ·  {:.2}%  ·  {}", players[i].wife * 100.0, ui::rate_text(players[i].rate))),
-                    None => (format!("{} players", players.len()), "no score from you yet".into()),
-                }
-            }
-            Some(Fetch::Failed(e)) => ("-".into(), e.clone()),
-            _ => ("…".into(), "loading leaderboard".into()),
-        }
-    }
-
     /// The player's own scores on this chart (Etterna.xml and the port's), best first.
     /// comp's "your scores": best first, the current rate's in the accent;
     /// click one to watch its replay.
@@ -1530,54 +1504,6 @@ impl App {
         }
     }
 
-    #[allow(dead_code)]
-    fn draw_leaderboard(&self, chartkey: &str, x: f32, y: f32, w: f32, bottom: f32) {
-        let ui = &self.ui;
-        ui.text_ex(&spaced("leaderboard"), x, y, 12.0, DIM, Align::Left, None, false);
-        let msg = |m: &str| ui.text_ex(m, x, y + 34.0, 15.0, DIM, Align::Left, Some(w), false);
-        if !self.online.cfg().enabled {
-            msg("Etterna Online is off: turn it on in comp to see leaderboards.");
-            return;
-        }
-        let st = self.online.state.lock().unwrap();
-        let Some(me) = st.session.as_ref().map(|s| s.username.to_lowercase()) else {
-            msg("Not logged in: log in once in comp (Ctrl+L).");
-            return;
-        };
-        let board = match st.boards.get(chartkey) {
-            Some(Fetch::Done(Some(b))) => b,
-            Some(Fetch::Done(None)) => return msg("Unranked on EtternaOnline."),
-            Some(Fetch::Failed(e)) => return msg(e),
-            _ => return msg("loading…"),
-        };
-        if board.is_empty() {
-            return msg("Ranked, no scores yet.");
-        }
-        let mut seen = std::collections::HashSet::new();
-        let rows: Vec<&OnlineScore> = board.iter().filter(|s| seen.insert(s.username.to_lowercase())).collect();
-        let rh = 30.0;
-        let fit = (((bottom - y - 20.0) / rh).max(0.0)) as usize;
-        let mine = rows.iter().position(|s| s.username.to_lowercase() == me);
-        let mut show: Vec<usize> = (0..rows.len().min(fit)).collect();
-        if let Some(m) = mine {
-            if m >= fit && fit > 0 {
-                show.pop();
-                show.push(m);
-            }
-        }
-        for (k, &i) in show.iter().enumerate() {
-            let s = rows[i];
-            let yy = y + 32.0 + k as f32 * rh;
-            let own = Some(i) == mine;
-            ui.text_ex(&format!("{}.", i + 1), x, yy, 13.0, FAINT, Align::Left, None, false);
-            ui.text_ex(&format!("{:.2}%", s.wife * 100.0), x + 44.0, yy, 15.0, if own { ui.accent } else { TEXT }, Align::Left, None, false);
-            ui.text_ex(&ui::rate_text(s.rate), x + 164.0, yy, 14.0, DIM, Align::Left, None, false);
-            ui.text_ex(&format!("{:.2}", s.overall), x + 244.0, yy, 14.0, DIM, Align::Left, None, false);
-            ui.text_ex(&s.username, x + 344.0, yy, 14.0, if own { ui.accent } else { TEXT }, Align::Left, Some(w - 344.0 - 120.0), false);
-            ui.text_ex(s.datetime.get(..10).unwrap_or(""), x + w, yy, 13.0, FAINT, Align::Right, None, false);
-        }
-    }
-
     // ------------------------------------------------------------ dans, lookup
 
     fn keybinds_view(&mut self) -> Next {
@@ -1601,6 +1527,17 @@ impl App {
             crate::comp_theme::Out::Changed => self.ui.set_theme(&self.cfg),
             crate::comp_theme::Out::Toast(m, bad) => self.toast(m, bad),
             crate::comp_theme::Out::Stay => {}
+        }
+        next
+    }
+
+    fn skin_screen(&mut self) -> Next {
+        let out = self.skin_editor.frame(&self.ui, &mut self.cfg, TOP);
+        let next = self.top_bar(Screen::Settings);
+        match out {
+            crate::skin_editor::Out::Back => return Some(Some(Screen::Settings)),
+            crate::skin_editor::Out::Toast(m, bad) => self.toast(m, bad),
+            crate::skin_editor::Out::Stay => {}
         }
         next
     }

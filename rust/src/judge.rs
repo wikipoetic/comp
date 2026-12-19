@@ -24,17 +24,6 @@ pub enum Tns {
 }
 
 impl Tns {
-    pub fn name(self) -> &'static str {
-        match self {
-            Tns::W1 => "Marvelous",
-            Tns::W2 => "Perfect",
-            Tns::W3 => "Great",
-            Tns::W4 => "Good",
-            Tns::W5 => "Bad",
-            Tns::Miss => "Miss",
-            Tns::HitMine => "Mine",
-        }
-    }
     pub fn index(self) -> usize {
         self as usize
     }

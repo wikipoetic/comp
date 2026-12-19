@@ -221,10 +221,6 @@ impl Ui {
         self.text_ex(t, x, y, size * 2.0, color, align, max, false);
     }
 
-    /// Screen-pixel text for gameplay (baseline at y, size = font px).
-    pub fn draw_px(&self, t: &str, x: f32, y: f32, size: f32, color: Color) {
-        draw_text_ex(t, x, y, TextParams { font: Some(self.font_for(t, false)), font_size: size.round().max(5.0) as u16, color, ..Default::default() });
-    }
     /// Screen-pixel text anchored like an SM BitmapText: `ha`/`va` 0 = left/top,
     /// 0.5 = centre, 1 = right/bottom. `max` squashes it to fit, like maxwidth.
     /// `size` is the font's nominal pixel height. Returns the drawn width.

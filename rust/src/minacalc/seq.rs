@@ -986,9 +986,6 @@ impl OhjSequencer {
         self.max_seq_taps = self.largest();
         self.cur_seq_taps = 0;
     }
-    pub fn zero(&mut self) {
-        *self = OhjSequencer::default();
-    }
     pub fn advance(&mut self, ct: Ct, bt: Bt) {
         if self.cur_seq_taps == 0 {
             if ct != Ct::OhJump {

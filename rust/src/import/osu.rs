@@ -19,7 +19,6 @@ pub struct Note {
 
 #[derive(Clone)]
 pub struct Chart {
-    pub osu_text: String,
     pub version: String,
     pub keys: usize,
     pub audio: String,
@@ -121,7 +120,6 @@ pub fn parse_osu(text: &str) -> Option<Chart> {
     });
     let get = |s: &str, k: &str| field(&sec, s, k).unwrap_or_default();
     Some(Chart {
-        osu_text: text.to_string(),
         version: get("Metadata", "Version"),
         keys,
         audio: get("General", "AudioFilename"),

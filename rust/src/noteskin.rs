@@ -20,7 +20,6 @@ pub struct SpriteSpec {
     /// Texture-coordinate offset per note colour (metrics
     /// `TapNoteNoteColorTextureCoordSpacingY`); 0 means no quant colours.
     pub color_spacing_y: f32,
-    pub doubleres: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -110,7 +109,6 @@ impl Flash {
 
 #[derive(Debug, Clone, Default)]
 pub struct NoteSkinSpec {
-    pub name: String,
     pub columns: Vec<ColumnSkin>,
     /// [GhostArrowDim] W1..W5 then Held (index 5).
     pub flashes: [Option<Flash>; 6],
@@ -242,10 +240,10 @@ impl Resolver {
     }
 
     fn spec(&self, found: (PathBuf, u32, u32, bool), element: &str) -> SpriteSpec {
-        let (path, cols, rows, doubleres) = found;
+        let (path, cols, rows, _) = found;
         let key = element.replace(' ', "").to_lowercase();
         let spacing = self.color_spacing_y.get(&key).copied().unwrap_or(0.0);
-        SpriteSpec { path, cols, rows, color_spacing_y: spacing, doubleres }
+        SpriteSpec { path, cols, rows, color_spacing_y: spacing }
     }
 }
 
@@ -443,7 +441,6 @@ impl NoteSkinSpec {
             });
         }
         NoteSkinSpec {
-            name: skin_dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
             columns,
             flashes,
             hold_body_tail_offset,

@@ -32,7 +32,8 @@ pub const MS_INIT: f32 = 5000.0;
 pub const FINALSCALER: f32 = 3.632 * 1.06;
 pub const INTERVAL_SPAN: f32 = 0.5;
 
-/// CalcPatternMod (NoteDataStructures.h)
+/// CalcPatternMod (NoteDataStructures.h): the whole enum, as indices
+#[allow(dead_code)]
 pub mod pm {
     pub const STREAM: usize = 0;
     pub const JS: usize = 1;
@@ -73,7 +74,8 @@ pub mod pm {
     pub const COUNT: usize = 36;
 }
 
-/// CalcDiffValue
+/// CalcDiffValue: the whole enum, as indices
+#[allow(dead_code)]
 pub mod dv {
     pub const NPS_BASE: usize = 0;
     pub const MS_BASE: usize = 1;
@@ -236,51 +238,6 @@ pub fn cv(input: &[f32]) -> f32 {
     fastsqrt(sd / input.len() as f32) / average
 }
 
-/// cv of a vector truncated to num_vals, or filled with dummies up to it
-pub fn cv_trunc_fill(input: &[f32], num_vals: usize, ms_dummy: f32) -> f32 {
-    let n = input.len();
-    let mut sd = 0.0f32;
-    let mut average = 0.0f32;
-    if n >= num_vals {
-        for &x in &input[..num_vals] {
-            average += x;
-        }
-        average /= num_vals as f32;
-        for &x in &input[..num_vals] {
-            sd += (x - average) * (x - average);
-        }
-        return fastsqrt(sd / num_vals as f32) / average;
-    }
-    for &x in input {
-        average += x;
-    }
-    for _ in 0..num_vals - n {
-        average += ms_dummy;
-    }
-    average /= num_vals as f32;
-    for &x in input {
-        sd += (x - average) * (x - average);
-    }
-    for _ in 0..num_vals - n {
-        sd += (ms_dummy - average) * (ms_dummy - average);
-    }
-    fastsqrt(sd / num_vals as f32) / average
-}
-
-pub fn sum_trunc_fill(input: &[f32], num_vals: usize, ms_dummy: f32) -> f32 {
-    let mut s = 0.0f32;
-    for &x in input.iter().take(num_vals) {
-        s += x;
-    }
-    if input.len() >= num_vals {
-        return s;
-    }
-    for _ in 0..num_vals - input.len() {
-        s += ms_dummy;
-    }
-    s
-}
-
 pub fn div_high_by_low(a: f32, b: f32) -> f32 {
     if b > a {
         b / a
@@ -311,10 +268,6 @@ pub fn weighted_average(a: f32, b: f32, x: f32, y: f32) -> f32 {
 
 pub fn ms_from(now: f32, last: f32) -> f32 {
     (now - last) * 1000.0
-}
-
-pub fn ms_to_bpm(x: f32) -> f32 {
-    15000.0 / x
 }
 
 pub fn ms_to_scaled_nps(ms: f32) -> f32 {
@@ -408,16 +361,6 @@ pub fn smooth(input: &mut [f32], neutral: f32, end: usize) {
         f2 = f3;
         f3 = *x;
         *x = (f1 + f2 + f3) / 3.0;
-    }
-}
-
-/// average of 2 neighbours
-pub fn ms_smooth(input: &mut [f32], neutral: f32, end: usize) {
-    let mut f2 = neutral;
-    for x in input.iter_mut().take(end) {
-        let f1 = f2;
-        f2 = *x;
-        *x = (f1 + f2) / 2.0;
     }
 }
 

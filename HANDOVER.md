@@ -1,15 +1,23 @@
 # Handover
 
 ## Last request
-2026-12-19: "continue" after the upstream check. Ported upstream comp 0.4.0-0.6.1 into rust/ (read via `git show origin/master:<path>`), all of it except the skin editor. The git merge of origin/master into rust-port is still NOT done: waiting on the user's OK (no file overlap with the local changes).
+2026-12-19: "customisation is big, mods eh, fix things, find things". Earlier the same day: Rust port pushed to origin/rust-port (only that branch; the user said leave other branches alone). origin/master's 13 commits still NOT merged. Then: "delete all the trash we don't need in the port and commit it": done and committed (not pushed).
 
-## Done this round (`cargo check -j 2 --tests` clean, release built, game NOT run)
-- **Discord 0.5.2/0.5.3** (`discord.rs`, `discord_screen.rs`): 7 new built-in presets (Score chaser ... Random thoughts, Streamer); own presets: Save as preset / Delete preset rows, Left/Right on Preset row cycles both ways; stored in `%LOCALAPPDATA%\etterna-rs\discord_presets.json` (falls back to reading comp's compDiscordPresets.lua). `{random}` token: lines from `%LOCALAPPDATA%\etterna-rs\comp_discord_lines.txt` (seeded from comp's Save/comp_discord_lines.txt or the starter lines), new line on situation change; "Random lines" row opens it via explorer. Tests added.
-- **Time in game** (`stats.rs` `start_runtime`/`total_runtime`, started in `menu::run`): comp's Save/comp_runtime.txt (read only) + the port's own `comp_runtime.txt` written every 15 s on a thread. Stats Totals now 3 columns ("Time in songs", "Time in game"); HTML/JSON exports too.
-- **Dan radar web** (`stats_screen::radar`, U.radar) on Stats and Lookup instead of tile bars.
-- **Accuracy systems on results** (`accuracy.rs`, comp_accuracy.lua): Wife3/Wife2/DP/osu!mania V1/V2; Up/Down picks the system, -/= steps judge (Wife3 = the existing rejudge) or OD; row of every judge/OD under the score. Tests added.
-- **Theme vs Christmas skin** (`comp_theme.rs`): skin accent only until `Theme.Chosen`; theme editor no longer blocked by the skin.
-- **Old "comp X" noteskin names** map to the new names (`config/modifiers.rs`). Window title "comp — until failure".
+## Cleanup (committed)
+- Removed the blanket `#![allow(dead_code)]` (main.rs, arrow_effects.rs, transform.rs) and every unused fn/const/field it hid (about 50: arrow_effects 3D getters, dans/upload pending helpers, menu online_summary/draw_leaderboard, stats credit/wife_to_osu, unused JSON fields, osk import_folder...). `Fetch::Failed` no longer carries the message: it is printed to stderr. Only MinaCalc's pm/dv index tables keep `#[allow(dead_code)]` (whole enums). `cargo check` and `--tests`: 0 warnings; 92 tests pass.
+- Deleted stale build dirs rust/target-a and rust/target-b (2.9 GB, untracked).
+
+## Skin editor round (`cargo test -j 2` pass; release built; seen in a window)
+- **Skin editor** (`skin_editor.rs`, Settings > comp extras > Skin Editor, or `ETTERNA_RS_SCREEN=skin`): port of ScreenCompSkin. Rows: skin, "edit one of your noteskins" (shows it as installed; Enter + type a name saves a copy), key count, receptor feedback/shown/size, LN width, hit lighting, playfield width (writes `GameplaySizes.<k>K.NoteFieldWidth/Spacing`), colours by lane/by snap + picker, reset, save as, delete (Enter twice). Live demo preview (`game::draw_preview`, comp's DEMO pattern) clipped with a scissor; skins list on the right.
+- **comp skins** (`osk.rs`): data in `%LOCALAPPDATA%\etterna-rs\skins\<name>\` (comp-skin.json, serde, same field names as comp; `raw\` pictures; `backups\` json, last 10). comp's own skin from `Themes/comp/Skins/Default` (include_bytes; brought over from origin/master with `git checkout origin/master -- Themes/comp/Skins/Default`). osu! skin.ini import (`import_raw`; folder import removed as unused), copies of noteskins (`from_noteskin`, built on NoteSkinSpec: frame 0, rotation, 8 snap copies). Colours painted in memory at load (`build_data`), not strip files. Mines/lifts come from dance/default.
+- **Renderer** (game.rs `Skin`): `Skin::for_cfg` picks a comp skin by name; `look` adds note scale + osu anchor, key picture on the hit line (key_v, flipped in upscroll), hit-line picture, lane colour, LN body width, tail centred unless attached, lighting sizes. comp skins are listed first in `cfg.noteskins` (config/mod.rs), so the Noteskin option cycles them too.
+- **Picker** extracted from ThemeView into `comp_theme::Picker` (theme editor checked, looks the same).
+- **Bugs fixed**: noteskin tap/hold explosions were never loaded (missing from Skin::load's list) so the hit flash never showed; note colour index now clamps like NoteDisplay (192nds no longer wrap to the 4th colour); `elements::tests::measure_runs` was wrong, the code matches Rebirth's measurecounter.lua (test now expects run 6..12).
+- Checked in windows (scratch LOCALAPPDATA copy, real data untouched): editor on comp / FROGLETT-YAY as installed / copies; autoplay up- and downscroll with comp's skin. `osk::disk_tests::copies_noteskins` (ignored; needs OSK_TEST_GAME_DIR + throwaway LOCALAPPDATA) copied all 13 installed noteskins.
+
+## Open / next
+- Skin editor not driven by keyboard/mouse in a window (no key sending): name typing, picker drags, delete untested by hand.
+- Not ported from comp skins: judgment sheets from osu! skins (hit300 etc.), "skin judgments" option, additive blend on lighting, comp's skins already made by comp in its NoteSkins folder (none on this PC), .osk import UI. Explosions now draw for ordinary noteskins: check they look right in play.
 
 ## Earlier: comp themes, bat scripts
 - `rust/build.bat`, `rust/run.bat`, `run-rust.bat`; comp_theme.rs (themes, theme screen, Christmas skin + snow).
@@ -25,15 +33,14 @@
 Settings pages + presets, Dans/Lookup/Stats/Profile tabs, keymodes (`style.rs`), replays + InputData + replay viewer (`etterna-rs replay check/sim` verified vs user's replays), NPS graphs, practice mode (F7), results rejudge, lane cover, measure lines + #TIMESIGNATURES, MinaCalc 527 (`minacalc/`, verified vs comp cache.db), timing AddSegment, CJK font fallback. `ETTERNA_RS_SCREEN=select|settings|downloads|dans|lookup|stats|profile` opens on that screen.
 
 ## Open / next
-- Nothing from this round or the last few seen in a window (theme painting, snow, picker unchecked visually). Check foreground window before launching; ask the user to look if they're gaming.
+- Gameplay/results not seen in a window (can't send keys). Check the foreground window before launching; capture only the game's HWND (scratchpad shot.ps1 pattern: PrintWindow flag 3).
 - Dans: .osu text not compared with comp's `CompChartAsOsu`; results dan only if it finishes while on results. `stats.ensure` now runs each menu frame, so the stats/SSR build starts at launch; first index build is CPU-heavy.
 - Mods: shuffles use own RNG; hold bodies don't bend with Drunk/Tornado; measure lines follow column 0's direction; Inert: 3D mods (tilt/Bumpy/Twirl/Roll), Tap Glow, wheel/theme options, menu/mine sounds, ScrollDebounceTime.
 - Practice seeks reset stats; audio seek decodes from file start. `NoteKind::tap_note_type` maps AutoKeysound/Fake to 7/8 (Etterna 6/7).
 - Keybinds: no joystick buttons; Escape can't be bound (cancels).
 - Discord IPC untested against a real client (Discord wasn't running): check presence shows, timers, and that `recv` never blocks the thread.
-- Upstream not ported: the skin editor (ScreenCompSkin overlay 697 lines, 44 comp_osk.lua 1346, CompOsk.cpp, NoteFieldPreview) incl. its long-note fixes (0.4.1-0.4.3, 0.5.1); new logo/icons/installer (come with the merge). Ask before starting the skin editor: it's big.
-- `elements::tests::measure_runs` fails (pre-existing, not touched): the 20 NPS burst makes the 10 NPS run fall under 62.5% of peak, and the first fast measure is eaten. Check against Rebirth's measure counter Lua before changing test or code.
-- Not ported: customize-playfield drag, favorites/playlists/goals, EO upload, .bms/.ksf loaders, multiplayer, BG videos; beat/popn/ez2 styles; pump whole-bar receptor. ~80% overall.
+- Upstream not ported: new logo/icons/installer (come with the merge).
+- Not ported: customize-playfield drag (next customisation item), favorites/playlists/goals, EO upload, .bms/.ksf loaders, multiplayer, BG videos; beat/popn/ez2 styles; pump whole-bar receptor. ~80% overall.
 
 ## Gotchas
 - Never write into C:\Games\Etterna or comp's Save/Cache; port data lives in `%LOCALAPPDATA%\etterna-rs`. Never touch `extern/` (dan-calc used as path dep). Never print the EO token.

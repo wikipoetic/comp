@@ -1,7 +1,6 @@
 //! Turn and Transform note mods (NoteDataUtil::TransformNoteData and the turn
 //! track mappings), plus the PlayerOptions / StageStats checks that decide
 //! whether they invalidate a score. Mirror is applied by PlayState itself.
-#![allow(dead_code)]
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -27,13 +26,6 @@ const REMOVALS: [&str; 3] = ["NoHolds", "NoRolls", "NoMines"];
 /// Boolean mods are on above 50%, as in FromOneModString.
 fn on(mods: &Modifiers, name: &str) -> bool {
     mods.extra(name).is_some_and(|v| v > 0.5)
-}
-
-/// PlayerOptions::ContainsTransformOrTurn.
-pub fn contains_transform_or_turn(mods: &Modifiers) -> bool {
-    TRANSFORMS.iter().filter(|t| **t != "AttackMines").any(|t| on(mods, t))
-        || TURNS.iter().any(|t| on(mods, t))
-        || mods.extra("Invert").is_some_and(|v| v != 0.0)
 }
 
 /// The mod checks of DetermineScoreEligibility.
@@ -999,8 +991,6 @@ mod tests {
         assert!(!score_valid(&mods("NoHolds"), false, true));
         assert!(!score_valid(&mods("Shuffle"), false, false));
         assert!(score_valid(&mods("Mirror"), true, true));
-        assert!(!contains_transform_or_turn(&mods("NoMines, Mirror")));
-        assert!(contains_transform_or_turn(&mods("Little")));
         assert!(!any(&mods("Mirror")));
     }
 }

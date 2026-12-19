@@ -6,7 +6,6 @@
 //! the scroll direction; `y_pos` is the notefield-local y (reverse applied),
 //! measured from the notefield centre (midway between the standard and
 //! reverse receptor rows); `x_pos` is the notefield-local x from the field centre.
-#![allow(dead_code)]
 
 use crate::config::modifiers::{Modifiers, ScrollSpeed};
 use std::f32::consts::PI;
@@ -25,7 +24,6 @@ const BRAKE_MOD_MIN_CLAMP: f32 = -400.0; // BrakeModMinClamp
 const BRAKE_MOD_MAX_CLAMP: f32 = 400.0; // BrakeModMaxClamp
 const WAVE_MOD_MAGNITUDE: f32 = 20.0; // WaveModMagnitude
 const WAVE_MOD_HEIGHT: f32 = 38.0; // WaveModHeight
-const BOOMERANG_PEAK_PERCENTAGE: f32 = 0.75; // BoomerangPeakPercentage
 const EXPAND_MULTIPLIER_FREQUENCY: f32 = 3.0; // ExpandMultiplierFrequency
 const EXPAND_MULTIPLIER_SCALE_FROM_LOW: f32 = -1.0; // ExpandMultiplierScaleFromLow
 const EXPAND_MULTIPLIER_SCALE_FROM_HIGH: f32 = 1.0; // ExpandMultiplierScaleFromHigh
@@ -60,8 +58,6 @@ pub const DRAW_DISTANCE_BEFORE_TARGETS_PIXELS: f32 = SCREEN_HEIGHT;
 pub const DRAW_DISTANCE_AFTER_TARGETS_PIXELS: f32 = -128.0;
 /// [Player] ReceptorArrowsYReverse - ReceptorArrowsYStandard: Rebirth/Til Death 164 - -164.
 pub const Y_REVERSE_OFFSET_PIXELS: f32 = 328.0;
-/// Same for _fallback (144 - -144).
-pub const Y_REVERSE_OFFSET_PIXELS_FALLBACK: f32 = 288.0;
 
 const CENTER_LINE_Y: f32 = 160.0; // from fYOffset == 0
 const FADE_DIST_Y: f32 = 40.0;
@@ -250,8 +246,6 @@ pub struct DisplayedBeat {
 #[derive(Debug, Clone, Copy)]
 pub struct YOffset {
     pub y_offset: f32,
-    pub peak_y_offset: f32,
-    pub is_past_peak: bool,
 }
 
 pub struct ArrowEffects {
@@ -468,8 +462,6 @@ impl ArrowEffects {
     /// applied. Positive = not yet reached. `absolute` skips RandomSpeed.
     pub fn get_y_offset_ex(&self, col: usize, note_beat: f32, note_seconds: f32, absolute: bool) -> YOffset {
         let o = &self.opts;
-        let mut peak_y_offset = f32::MAX;
-        let mut is_past_peak = true;
         let mut y_offset = 0.0f32;
 
         if o.time_spacing != 1.0 {
@@ -492,7 +484,7 @@ impl ArrowEffects {
 
         // don't mess with the arrows after they've crossed 0
         if y_offset < 0.0 {
-            return YOffset { y_offset: y_offset * scroll_speed, peak_y_offset, is_past_peak };
+            return YOffset { y_offset: y_offset * scroll_speed };
         }
 
         let mut y_adjust = 0.0f32;
@@ -517,9 +509,6 @@ impl ArrowEffects {
         y_offset += y_adjust;
 
         if o.boomerang != 0.0 {
-            let peak_at = SCREEN_HEIGHT * BOOMERANG_PEAK_PERCENTAGE;
-            peak_y_offset = (-1.0 * peak_at * peak_at / SCREEN_HEIGHT) + 1.5 * peak_at;
-            is_past_peak = y_offset < peak_at;
             y_offset = (-1.0 * y_offset * y_offset / SCREEN_HEIGHT) + 1.5 * y_offset;
         }
 
@@ -554,8 +543,7 @@ impl ArrowEffects {
         }
 
         y_offset *= scroll_speed;
-        peak_y_offset *= scroll_speed;
-        YOffset { y_offset, peak_y_offset, is_past_peak }
+        YOffset { y_offset }
     }
 
     /// `get_y_offset_ex(..).y_offset`, with RandomSpeed.
@@ -604,18 +592,6 @@ impl ArrowEffects {
         } else {
             f
         }
-    }
-
-    /// GetYOffsetFromYPos: inverse of `get_y_pos` (uses the Tipsy offset table, as the original).
-    pub fn get_y_offset_from_y_pos(&self, col: usize, y_pos: f32, y_reverse_offset_pixels: f32) -> f32 {
-        let mut f = y_pos;
-        f += self.opts.tipsy * self.tipsy_offset_result.get(col).copied().unwrap_or(0.0);
-        let (shift, s) = self.arrow_get_reverse_shift_and_scale(col, y_reverse_offset_pixels);
-        f -= shift;
-        if s != 0.0 {
-            f /= s;
-        }
-        f
     }
 
     /// GetXPos: notefield-local x (pixels from the field centre), including
@@ -679,30 +655,6 @@ impl ArrowEffects {
             px *= tiny_percent;
         }
         px
-    }
-
-    /// `get_x_pos` minus the column's base offset: what the mods add, in the
-    /// same units as fXOffset (Tiny's pull on the base included).
-    pub fn get_x_shift(&self, col: usize, y_offset: f32) -> f32 {
-        self.get_x_pos(col, y_offset) - self.x_offsets[col] * self.field_zoom
-    }
-
-    /// GetRotationX (Roll), degrees; 3D only.
-    pub fn get_rotation_x(&self, y_offset: f32) -> f32 {
-        if self.opts.roll != 0.0 {
-            self.opts.roll * y_offset / 2.0
-        } else {
-            0.0
-        }
-    }
-
-    /// GetRotationY (Twirl), degrees; 3D only.
-    pub fn get_rotation_y(&self, y_offset: f32) -> f32 {
-        if self.opts.twirl != 0.0 {
-            self.opts.twirl * y_offset / 2.0
-        } else {
-            0.0
-        }
     }
 
     /// GetRotationZ: note spin in degrees (Confusion + Dizzy), clockwise-positive as Actor rotationz.
@@ -840,47 +792,6 @@ impl ArrowEffects {
         percent_visible
     }
 
-    /// GetGlow: white glow alpha 0..1.3, strongest when half visible.
-    pub fn get_glow(
-        &self,
-        col: usize,
-        y_offset: f32,
-        percent_fade_to_fail: Option<f32>,
-        y_reverse_offset_pixels: f32,
-        _draw_distance_before_targets: f32,
-        _fade_in_percent_of_draw_far: f32,
-    ) -> f32 {
-        let y_pos_without_reverse = self.get_y_pos(col, y_offset, y_reverse_offset_pixels, false);
-        let mut percent_visible = self.arrow_get_percent_visible(y_pos_without_reverse);
-        if let Some(p) = percent_fade_to_fail {
-            percent_visible = 1.0 - p;
-        }
-        let dist_from_half = (percent_visible - 0.5).abs();
-        if !self.no_glow {
-            return scale(dist_from_half, 0.0, 0.5, 1.3, 0.0);
-        }
-        0.0
-    }
-
-    /// GetBrightness: 1 until the note's beat, fading to 0 one beat after.
-    pub fn get_brightness(&self, note_beat: f32) -> f32 {
-        let beats_until_step = note_beat - self.song_beat;
-        scale(beats_until_step, 0.0, -1.0, 1.0, 0.0).clamp(0.0, 1.0)
-    }
-
-    /// GetZPos (Bumpy), pixels toward the camera; 3D only.
-    pub fn get_z_pos(&self, _col: usize, y_offset: f32) -> f32 {
-        let mut z = 0.0;
-        if self.opts.bumpy != 0.0 {
-            z += self.opts.bumpy * 40.0 * fast_sin(y_offset / 16.0);
-        }
-        z
-    }
-
-    pub fn need_z_buffer(&self) -> bool {
-        self.opts.bumpy != 0.0 || self.opts.twirl != 0.0
-    }
-
     /// GetZoom: per-note zoom (field_zoom * Tiny). Mini is not here: it zooms
     /// the whole notefield (see `notefield_positioner`).
     pub fn get_zoom(&self) -> f32 {
@@ -892,26 +803,6 @@ impl ArrowEffects {
             zoom *= tiny_percent;
         }
         zoom
-    }
-
-    /// Player::PlayerNoteFieldPositioner: (zoom, y shift, rotation x degrees)
-    /// the notefield gets from Mini and perspective tilt, scaled about the
-    /// notefield centre. Reverse = column 0 reverse percent > 0.5. The y
-    /// shift is in player units.
-    pub fn notefield_positioner(&self) -> (f32, f32, f32) {
-        let tilt = self.opts.perspective_tilt;
-        let reverse_mult = if self.get_reverse_percent_for_column(0) > 0.5 { -1.0 } else { 1.0 };
-        let tilt_degrees = scale(tilt, -1.0, 1.0, 30.0, -30.0) * reverse_mult;
-        let mut zoom = scale(self.opts.mini, 0.0, 1.0, 1.0, 0.5);
-        let y_offset;
-        if tilt > 0.0 {
-            zoom *= scale(tilt, 0.0, 1.0, 1.0, 0.9);
-            y_offset = scale(tilt, 0.0, 1.0, 0.0, -45.0) * reverse_mult;
-        } else {
-            zoom *= scale(tilt, 0.0, -1.0, 1.0, 0.9);
-            y_offset = scale(tilt, 0.0, -1.0, 0.0, -20.0) * reverse_mult;
-        }
-        (zoom, y_offset, tilt_degrees)
     }
 
     /// NoteField::FieldRenderArgs: (pixels after targets, pixels before
@@ -930,11 +821,6 @@ impl ArrowEffects {
         (after, before)
     }
 
-    /// Judgment/combo zoom (Player::UpdateVisibleParts).
-    pub fn judgment_zoom(&self) -> f32 {
-        0.5f32.powf(self.opts.mini + self.opts.tiny).min(1.0)
-    }
-
     /// ReceptorArrowRow base alpha (Dark). `fade_to_fail`: None = -1.
     pub fn receptor_alpha(&self, fade_to_fail: Option<f32>) -> f32 {
         let mut a = 1.0 - self.opts.dark;
@@ -944,19 +830,6 @@ impl ArrowEffects {
         a.clamp(0.0, 1.0)
     }
 
-    /// Blind: judgments (tap and hold) and combo are not drawn.
-    pub fn blind(&self) -> bool {
-        self.opts.blind > 0.0
-    }
-
-    /// Cover: background brightness multiplier (Background: 1 - Cover).
-    pub fn cover_brightness(&self) -> f32 {
-        1.0 - self.opts.cover
-    }
-
-    pub fn song_beat(&self) -> f32 {
-        self.song_beat
-    }
 }
 
 #[cfg(test)]

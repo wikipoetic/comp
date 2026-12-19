@@ -17,7 +17,6 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-pub const SKILLS: [&str; 8] = ["overall", "stream", "jumpstream", "handstream", "stamina", "jackspeed", "chordjack", "technical"];
 pub const SKILL_NAMES: [&str; 8] = ["Overall", "Stream", "Jumpstream", "Handstream", "Stamina", "JackSpeed", "Chordjack", "Technical"];
 /// S.PERIODS: name and strftime label
 pub const PERIODS: [(&str, &str); 3] = [("Day", "%Y-%m-%d"), ("Week", "%Y-W%W"), ("Month", "%Y-%m")];
@@ -120,7 +119,6 @@ pub struct Summary {
     pub plays: usize,
     pub seconds: f64,
     pub mean_wife: Option<f32>,
-    pub best_ssr: Option<f32>,
     pub charts: usize,
 }
 
@@ -139,8 +137,6 @@ pub struct Data {
     pub columns: Vec<ColStat>,
     /// local day number (days from CE) -> plays
     pub days: HashMap<i32, u32>,
-    /// SSRs worked out with MinaCalc this load
-    pub computed: usize,
 }
 
 // ---------------------------------------------------------------- loading
@@ -583,17 +579,16 @@ fn build(cfg: &GameConfig, scores: Vec<Score>, charts: &HashMap<String, ChartRef
         plays.push(p);
     }
     plays.extend(from_db.into_values());
-    let computed = compute_ssrs(&mut plays, charts, shared);
+    compute_ssrs(&mut plays, charts, shared);
     plays.sort_by(|a, b| a.unix.cmp(&b.unix).then(a.scorekey.cmp(&b.scorekey)));
 
-    let mut d = Data { computed, ..Default::default() };
+    let mut d = Data { ..Default::default() };
     // summary
     let ok: Vec<&Play> = plays.iter().filter(|p| !p.failed).collect();
     d.summary = Summary {
         plays: plays.len(),
         seconds: plays.iter().map(|p| p.seconds as f64).sum(),
         mean_wife: (!ok.is_empty()).then(|| ok.iter().map(|p| p.wife_j4).sum::<f32>() / ok.len() as f32),
-        best_ssr: ok.iter().filter(|p| p.valid).filter_map(|p| p.ssr.map(|s| s[0])).fold(None, |a: Option<f32>, v| Some(a.map_or(v, |a| a.max(v)))),
         charts: plays.iter().map(|p| p.chartkey.as_str()).collect::<std::collections::HashSet<_>>().len(),
     };
     for p in &plays {
@@ -832,15 +827,6 @@ pub use crate::dans::{TILES, TILE_NAMES};
 /// osu! stable accuracy (OD 8) and the Wife3 J4 the same hits score
 pub const OSU_TO_WIFE3: [(f32, f32); 6] = [(0.95, 0.922), (0.96, 0.941), (0.97, 0.956), (0.98, 0.973), (0.99, 0.984), (1.00, 1.000)];
 
-pub fn tile_name(t: &str) -> &'static str {
-    TILES.iter().position(|x| *x == t).map(|i| TILE_NAMES[i]).unwrap_or("")
-}
-
-/// D.wifeToOsu
-pub fn wife_to_osu(wife: f32) -> f32 {
-    crate::dans::wife_to_osu(wife as f64) as f32
-}
-
 pub fn bar_for(family: &str) -> f32 {
     if family == "ln" {
         0.97
@@ -854,11 +840,6 @@ pub fn bar_wife() -> f32 {
     OSU_TO_WIFE3.iter().find(|r| (r.0 - bar_for("rice")).abs() < 1e-6).map(|r| r.1).unwrap_or(0.941)
 }
 
-/// D.credit for 4K: None when the play is too far under the bar
-pub fn credit(chart_dan: f32, family: &str, primary: Option<&str>, wife: f32) -> Option<f32> {
-    crate::dans::credit(chart_dan as f64, family == "ln", primary, wife as f64).map(|c| c as f32)
-}
-
 #[derive(Debug, Clone)]
 pub struct Clear {
     pub credit: f32,
@@ -866,7 +847,6 @@ pub struct Clear {
     pub tiles: Vec<String>,
     /// index into Data::plays
     pub play: usize,
-    pub chart_dan: f32,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -880,7 +860,6 @@ pub struct Estimate {
     pub dan: Option<f32>,
     pub family: Option<String>,
     pub rice: Option<f32>,
-    pub ln: Option<f32>,
     /// rice tiles in TILES order
     pub tiles: [TileVerdict; 4],
     pub clears: usize,
@@ -888,8 +867,6 @@ pub struct Estimate {
     pub list: Vec<Clear>,
     /// index into TILES
     pub weakest: Option<usize>,
-    /// 4K plays with no chart dan yet
-    pub pending: usize,
 }
 
 /// D.estimate over the 4K plays (up to `until`, a unix time): dans.rs's
@@ -913,12 +890,10 @@ pub fn estimate(plays: &[Play], dans: &crate::dans::Dans, until: Option<i64>) ->
         dan: f(d.dan),
         family: d.dan.map(|_| if d.dan_ln { "ln" } else { "rice" }.to_string()),
         rice: f(d.rice),
-        ln: f(d.ln),
         tiles: d.tiles.map(|t| TileVerdict { clears: t.clears, value: f(t.value) }),
         clears: d.clears,
-        list: d.list.into_iter().map(|c| Clear { credit: c.credit as f32, family: if c.ln { "ln" } else { "rice" }.to_string(), tiles: c.tiles, play: picked[c.play], chart_dan: c.chart_dan }).collect(),
+        list: d.list.into_iter().map(|c| Clear { credit: c.credit as f32, family: if c.ln { "ln" } else { "rice" }.to_string(), tiles: c.tiles, play: picked[c.play] }).collect(),
         weakest: d.weakest,
-        pending,
     }
 }
 
@@ -971,8 +946,6 @@ pub fn category_kind(i: usize) -> Kind {
 pub struct TopRow {
     pub play: usize,
     pub value: f32,
-    /// the chart's dan, for dan categories
-    pub chart_dan: Option<f32>,
 }
 
 /// I.topPlays: best play per chart by the category's value.
@@ -985,7 +958,7 @@ pub fn top_plays(d: &Data, cat: usize, limit: usize, e: &Estimate) -> Vec<TopRow
             }
             let Some(v) = val(p) else { continue };
             if best.get(p.chartkey.as_str()).map(|b| v > b.value).unwrap_or(true) {
-                best.insert(&p.chartkey, TopRow { play: i, value: v, chart_dan: None });
+                best.insert(&p.chartkey, TopRow { play: i, value: v });
             }
         }
         let mut v: Vec<TopRow> = best.into_values().collect();
@@ -1001,7 +974,7 @@ pub fn top_plays(d: &Data, cat: usize, limit: usize, e: &Estimate) -> Vec<TopRow
             .iter()
             .filter(|c| c.family == "rice" && c.tiles.iter().any(|x| x == TILES[t]))
             .take(limit)
-            .map(|c| TopRow { play: c.play, value: c.credit, chart_dan: Some(c.chart_dan) })
+            .map(|c| TopRow { play: c.play, value: c.credit })
             .collect(),
     }
 }
@@ -1391,15 +1364,6 @@ mod tests {
         assert!(aggregate_skill(&[], 1.05) < 0.1);
         let more = aggregate_skill(&[20.0, 20.0, 20.0, 20.0], 1.0);
         assert!(more > r);
-    }
-
-    #[test]
-    fn credit_and_osu() {
-        assert!((wife_to_osu(0.941) - 0.96).abs() < 1e-5);
-        assert_eq!(wife_to_osu(1.0), 1.0);
-        // at the bar: the chart's dan
-        assert!((credit(7.0, "rice", Some("speed"), 0.941).unwrap() - 7.0).abs() < 1e-4);
-        assert!(credit(7.0, "rice", Some("speed"), 0.80).is_none());
     }
 
     #[test]

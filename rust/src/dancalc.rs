@@ -199,11 +199,6 @@ pub fn poll() -> Vec<(u64, DanOut)> {
     std::mem::take(&mut *live().ready.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
-/// comp_dan_cancel_all: drops queued (not yet started) estimates; returns their ids.
-pub fn cancel_all() -> Vec<u64> {
-    live().jobs.lock().unwrap_or_else(|e| e.into_inner()).drain(..).map(|j| j.id).collect()
-}
-
 // ---------------------------------------------------------------- index queue
 
 /// One chart of the index: the estimate at each rate asked for, None when

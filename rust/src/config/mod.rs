@@ -90,7 +90,14 @@ impl GameConfig {
         let base_keymap = if keymap_path.exists() { ini::Ini::load(&keymap_path)? } else { ini::Ini::default() };
         let keymap = Keymap::from_ini(&base_keymap, &game);
         let profile = Profile::load(&save_dir, &prefs.default_profile_p1, &game);
-        let noteskins = list_dirs(&game_dir.join("NoteSkins").join(&game));
+        let mut noteskins = list_dirs(&game_dir.join("NoteSkins").join(&game));
+        // comp skins (the skin editor's) first, comp's own made if missing
+        crate::osk::ensure_builtin();
+        for (i, n) in crate::osk::installed().into_iter().enumerate() {
+            if !noteskins.iter().any(|x| x.eq_ignore_ascii_case(&n)) {
+                noteskins.insert(i.min(noteskins.len()), n);
+            }
+        }
         let theme_root = read_lua_table(save_dir.join("comp_settings").join("themeConfig.lua"));
         let comp_root = read_lua_table(save_dir.join("comp_settings").join("compConfig.lua"));
         let base_profile_name = profile.display_name.clone();

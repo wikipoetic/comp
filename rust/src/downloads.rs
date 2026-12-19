@@ -43,7 +43,6 @@ pub struct PackInfo {
     pub overall: f32,
     pub plays: u64,
     pub tags: Vec<String>,
-    pub nsfw: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -130,7 +129,6 @@ fn pack_from_json(d: &Value) -> PackInfo {
         overall: json_f32(d, "overall"),
         plays: json_u64(d, "play_count"),
         tags: d.get("tags").and_then(|t| t.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default(),
-        nsfw: d.get("nsfw").and_then(|n| n.as_bool()).unwrap_or(false),
     };
     if p.url.is_empty() {
         p.url = p.mirror.clone();

@@ -126,37 +126,30 @@ pub struct Theme {
     pub colors: Vec<Color>,
     pub mode: Mode,
     pub speed: f32,
-    /// a skin forces a solid accent
-    pub overridden: bool,
 }
 
 impl Default for Theme {
     fn default() -> Self {
-        Theme { colors: vec![parse_hex(DEFAULT_ACCENT).unwrap()], mode: Mode::Solid, speed: 1.0, overridden: false }
+        Theme { colors: vec![parse_hex(DEFAULT_ACCENT).unwrap()], mode: Mode::Solid, speed: 1.0 }
     }
 }
 
 impl Theme {
     pub fn from_cfg(cfg: &GameConfig) -> Theme {
         if let Some(h) = skin_accent(cfg) {
-            return Theme { colors: vec![parse_hex(h).unwrap()], mode: Mode::Solid, speed: 1.0, overridden: true };
+            return Theme { colors: vec![parse_hex(h).unwrap()], mode: Mode::Solid, speed: 1.0 };
         }
         let colors: Vec<Color> = hexes(cfg).iter().filter_map(|h| parse_hex(h)).collect();
         Theme {
             colors: if colors.is_empty() { vec![parse_hex(DEFAULT_ACCENT).unwrap()] } else { colors },
             mode: Mode::parse(&cfg.comp_str("Theme.Mode").unwrap_or_default()),
             speed: speed(cfg),
-            overridden: false,
         }
     }
 
     /// The classic accent: the first colour.
     pub fn accent(&self) -> Color {
         self.colors[0]
-    }
-
-    pub fn animated(&self) -> bool {
-        matches!(self.mode, Mode::Flow | Mode::Pulse)
     }
 
     /// T.colorAt: the colour at a point of the cycle (0..1 wraps), smooth between stops.
@@ -266,7 +259,6 @@ pub fn set_accent(cfg: &mut GameConfig, h: &str) {
 // ---------------------------------------------------------------- snow
 
 struct Flake {
-    depth: f32,
     size: f32,
     speed: f32,
     alpha: f32,
@@ -311,7 +303,7 @@ impl Snow {
         let wobble = 0.3 + self.rand() * 0.7;
         let base_x = self.rand() * sw;
         let y = if anywhere { self.rand() * sh } else { -size - self.rand() * 40.0 };
-        self.flakes[i] = Flake { depth, size, speed: 18.0 + 46.0 * depth, alpha: 0.18 + 0.6 * depth, drift, phase, wobble, base_x, y, t: 0.0 };
+        self.flakes[i] = Flake { size, speed: 18.0 + 46.0 * depth, alpha: 0.18 + 0.6 * depth, drift, phase, wobble, base_x, y, t: 0.0 };
     }
 
     /// Update and draw. `dim` is 1 in menus, BGBrightness in gameplay.
@@ -322,7 +314,7 @@ impl Snow {
         if (sw, sh) != self.area {
             self.area = (sw, sh);
             let n = ((sw * sh / 6500.0).floor() as usize).clamp(40, 180);
-            self.flakes = (0..n).map(|_| Flake { depth: 0.0, size: 0.0, speed: 0.0, alpha: 0.0, drift: 0.0, phase: 0.0, wobble: 0.0, base_x: 0.0, y: 0.0, t: 0.0 }).collect();
+            self.flakes = (0..n).map(|_| Flake { size: 0.0, speed: 0.0, alpha: 0.0, drift: 0.0, phase: 0.0, wobble: 0.0, base_x: 0.0, y: 0.0, t: 0.0 }).collect();
             for i in 0..n {
                 self.reset(i, true, sw, sh);
             }
@@ -384,12 +376,7 @@ pub enum Out {
 pub struct ThemeView {
     row: usize,
     slot: usize,
-    /// typing a hex code
-    typing: Option<String>,
-    /// picker state for the slot being edited: hue 0..360, sat/val 0 (full) .. 1
-    hsv: Option<(usize, String, f32, f32, f32)>,
-    picker: Option<(Texture2D, u32)>,
-    drag: Option<bool>,
+    picker: Picker,
 }
 
 fn rgb_to_hsv(c: Color) -> (f32, f32, f32) {
@@ -512,95 +499,36 @@ impl ThemeView {
         let pw = w - px0 - pad;
         let boxs = 420f32.min(1080.0 - top - 330.0).max(120.0);
         let (bx, by) = (px0 + 24.0, y0 + 40.0);
-        let sat_x = bx + boxs + 20.0;
-        let cur_x = bx + boxs + 72.0;
-
-        // the slot's colour as hue/sat/val, kept while dragging so hue
-        // survives a grey
         let cur_hex = hx.get(self.slot).cloned().unwrap_or_else(|| "#FFFFFF".into());
-        if self.hsv.as_ref().map(|h| (h.0, &h.1)) != Some((self.slot, &cur_hex)) {
-            let (h, s, v) = rgb_to_hsv(parse_hex(&cur_hex).unwrap_or(WHITE));
-            let keep_h = self.hsv.as_ref().filter(|o| o.0 == self.slot && s == 0.0).map(|o| o.2).unwrap_or(h);
-            self.hsv = Some((self.slot, cur_hex.clone(), keep_h, 1.0 - s, 1.0 - v));
-        }
-        let (_, _, mut hue, mut sat, mut val) = self.hsv.clone().unwrap();
 
         // ---- input
-        if let Some(t) = self.typing.as_mut() {
-            while let Some(c) = get_char_pressed() {
-                if c.is_ascii_hexdigit() && t.len() < 6 {
-                    t.push(c.to_ascii_uppercase());
-                }
-            }
-            if is_key_pressed(KeyCode::Backspace) {
-                t.pop();
-            }
-            if is_key_pressed(KeyCode::Escape) {
-                self.typing = None;
-            } else if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter) {
-                let t = self.typing.take().unwrap();
-                if t.len() == 6 {
-                    self.set_slot(cfg, format!("#{t}"));
-                    out = Out::Changed;
-                } else {
-                    out = Out::Toast("Use six hex digits, like F4B6C8.".into(), true);
-                }
-            }
-        } else {
+        if !self.picker.typing() {
             while get_char_pressed().is_some() {}
             if is_key_pressed(KeyCode::Escape) || is_key_pressed(KeyCode::Backspace) {
                 return Out::Back;
             }
-            {
-                if is_key_pressed(KeyCode::Up) {
-                    self.row = if self.row == 0 { rows.len() - 1 } else { self.row - 1 };
-                }
-                if is_key_pressed(KeyCode::Down) {
-                    self.row = (self.row + 1) % rows.len();
-                }
-                for (key, d) in [(KeyCode::Left, -1), (KeyCode::Right, 1)] {
-                    if is_key_pressed(key) && Self::change(cfg, rows[self.row].0, d) {
-                        out = Out::Changed;
-                    }
-                }
-                if (is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter)) && self.activate(cfg, rows[self.row].0) {
+            if is_key_pressed(KeyCode::Up) {
+                self.row = if self.row == 0 { rows.len() - 1 } else { self.row - 1 };
+            }
+            if is_key_pressed(KeyCode::Down) {
+                self.row = (self.row + 1) % rows.len();
+            }
+            for (key, d) in [(KeyCode::Left, -1), (KeyCode::Right, 1)] {
+                if is_key_pressed(key) && Self::change(cfg, rows[self.row].0, d) {
                     out = Out::Changed;
                 }
-                if is_mouse_button_pressed(MouseButton::Left) {
-                    for (i, r) in rows.iter().enumerate() {
-                        if ui.hover(pad, y0 + i as f32 * row_h, list_w, row_h - 6.0) {
-                            self.row = i;
-                            if self.activate(cfg, r.0) {
-                                out = Out::Changed;
-                            }
+            }
+            if (is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter)) && self.activate(cfg, rows[self.row].0) {
+                out = Out::Changed;
+            }
+            if is_mouse_button_pressed(MouseButton::Left) {
+                for (i, r) in rows.iter().enumerate() {
+                    if ui.hover(pad, y0 + i as f32 * row_h, list_w, row_h - 6.0) {
+                        self.row = i;
+                        if self.activate(cfg, r.0) {
+                            out = Out::Changed;
                         }
                     }
-                    if ui.hover(bx, by, boxs, boxs) {
-                        self.drag = Some(true);
-                    } else if ui.hover(sat_x, by, 28.0, boxs) {
-                        self.drag = Some(false);
-                    } else if ui.hover(cur_x, by + 170.0, 120.0, 32.0) {
-                        self.typing = Some(String::new());
-                    }
-                }
-                if !is_mouse_button_down(MouseButton::Left) {
-                    self.drag = None;
-                }
-                if let Some(on_box) = self.drag {
-                    let (mx, my) = mouse_position();
-                    let (mx, my) = (mx / ui.s, my / ui.s);
-                    if on_box {
-                        hue = (359.99 * (mx - bx) / boxs).clamp(0.0, 359.99);
-                        val = ((my - by) / boxs).clamp(0.0, 1.0);
-                    } else {
-                        sat = ((my - by) / boxs).clamp(0.0, 1.0);
-                    }
-                    let h = to_hex(hsv_to_rgb(hue, 1.0 - sat, 1.0 - val));
-                    if h != cur_hex {
-                        self.set_slot(cfg, h.clone());
-                        out = Out::Changed;
-                    }
-                    self.hsv = Some((self.slot, h, hue, sat, val));
                 }
             }
         }
@@ -609,7 +537,7 @@ impl ThemeView {
         let hx = hexes(cfg);
         let pname = preset_name(cfg);
         let mode = Mode::parse(&cfg.comp_str("Theme.Mode").unwrap_or_default());
-        let hint = if self.typing.is_some() { "Type a hex code   Enter OK   Esc cancel" } else { "Up/Down row   Left/Right change   Enter edit   click the box to pick   Esc back" };
+        let hint = if self.picker.typing() { "Type a hex code   Enter OK   Esc cancel" } else { "Up/Down row   Left/Right change   Enter edit   click the box to pick   Esc back" };
         ui.text_ex(hint, w - pad, top - 18.0, 15.0, DIM, Align::Right, None, false);
         for (i, (k, label)) in rows.iter().enumerate() {
             let y = y0 + i as f32 * row_h;
@@ -647,41 +575,14 @@ impl ThemeView {
 
         // picker
         crate::stats_screen::panel(ui, px0, y0, pw, boxs + 70.0, Some("Colour picker"));
-        let key = (sat * 255.0) as u32;
-        if self.picker.as_ref().map(|p| p.1) != Some(key) {
-            let n = 96u16;
-            let mut img = Image::gen_image_color(n, n, WHITE);
-            for yy in 0..n {
-                for xx in 0..n {
-                    let c = hsv_to_rgb(359.99 * xx as f32 / (n - 1) as f32, 1.0 - sat, 1.0 - yy as f32 / (n - 1) as f32);
-                    img.set_pixel(xx as u32, yy as u32, c);
-                }
+        match self.picker.frame(ui, bx, by, boxs, self.slot, &cur_hex) {
+            PickOut::Set(h) => {
+                self.set_slot(cfg, h);
+                out = Out::Changed;
             }
-            let t = Texture2D::from_image(&img);
-            t.set_filter(FilterMode::Linear);
-            self.picker = Some((t, key));
+            PickOut::Toast(m) => out = Out::Toast(m, true),
+            PickOut::Stay => {}
         }
-        if let Some((t, _)) = &self.picker {
-            ui.image(t, bx, by, boxs, boxs, WHITE);
-        }
-        ui.rect(bx + boxs * hue / 360.0 - 6.0, by + boxs * val - 6.0, 12.0, 12.0, WHITE);
-        ui.rect(bx + boxs * hue / 360.0 - 4.0, by + boxs * val - 4.0, 8.0, 8.0, hsv_to_rgb(hue, 1.0 - sat, 1.0 - val));
-        // saturation bar: full colour at the top, grey at the bottom
-        let steps = 24;
-        for i in 0..steps {
-            let f = i as f32 / steps as f32;
-            ui.rect(sat_x, by + f * boxs, 28.0, boxs / steps as f32 + 0.5, hsv_to_rgb(hue, 1.0 - f, 1.0 - val));
-        }
-        ui.rect(sat_x - 4.0, by + boxs * sat - 2.0, 36.0, 4.0, WHITE);
-        ui.rect(cur_x, by, 120.0, 120.0, parse_hex(&cur_hex).unwrap_or(WHITE));
-        ui.text(&cur_hex, cur_x, by + 142.0, 20.0, TEXT);
-        let hot = ui.hover(cur_x, by + 170.0, 120.0, 32.0);
-        ui.rect(cur_x, by + 170.0, 120.0, 32.0, if hot || self.typing.is_some() { alpha(ui.accent, 0.3) } else { SURFACE2 });
-        let t = match &self.typing {
-            Some(t) => format!("#{t}_"),
-            None => "Type a hex code".into(),
-        };
-        ui.text_ex(&t, cur_x + 60.0, by + 186.0, 15.0, if self.typing.is_some() { TEXT } else { DIM }, Align::Center, Some(112.0), false);
         if skin {
             ui.text_ex("The Christmas skin's white accent stands in until you change your theme here.", px0 + 24.0, y0 + boxs + 52.0, 14.0, DIM, Align::Left, Some(pw - 48.0), false);
         }
@@ -696,6 +597,128 @@ impl ThemeView {
             let bw = (pw - 48.0) * (1.0 - i as f32 * 0.18);
             crate::stats_screen::bar(ui, px0 + 24.0, pv_y + 150.0 + (i - 1) as f32 * 26.0, bw, 6.0, 1.0, ui.accent);
         }
+        out
+    }
+}
+
+/// The colour picker (comp's U.colorPicker): a hue x value box, a
+/// saturation bar, the colour and a hex field. Used by the theme and skin
+/// editors.
+#[derive(Default)]
+pub struct Picker {
+    /// typing a hex code
+    typing: Option<String>,
+    /// state for the colour being edited (its id and hex): hue 0..360, sat/val 0 (full) .. 1
+    hsv: Option<(usize, String, f32, f32, f32)>,
+    tex: Option<(Texture2D, u32)>,
+    drag: Option<bool>,
+}
+
+pub enum PickOut {
+    Stay,
+    Set(String),
+    Toast(String),
+}
+
+impl Picker {
+    pub fn typing(&self) -> bool {
+        self.typing.is_some()
+    }
+
+    /// Input and drawing for colour `id` (`cur_hex`), the box at (bx, by),
+    /// `boxs` square. While typing it takes the keyboard.
+    pub fn frame(&mut self, ui: &Ui, bx: f32, by: f32, boxs: f32, id: usize, cur_hex: &str) -> PickOut {
+        let mut out = PickOut::Stay;
+        let sat_x = bx + boxs + 20.0;
+        let cur_x = bx + boxs + 72.0;
+        // the colour as hue/sat/val, kept while dragging so hue survives a grey
+        if self.hsv.as_ref().map(|h| (h.0, h.1.as_str())) != Some((id, cur_hex)) {
+            let (h, s, v) = rgb_to_hsv(parse_hex(cur_hex).unwrap_or(WHITE));
+            let keep_h = self.hsv.as_ref().filter(|o| o.0 == id && s == 0.0).map(|o| o.2).unwrap_or(h);
+            self.hsv = Some((id, cur_hex.to_string(), keep_h, 1.0 - s, 1.0 - v));
+        }
+        let (_, _, mut hue, mut sat, mut val) = self.hsv.clone().unwrap();
+
+        if let Some(t) = self.typing.as_mut() {
+            while let Some(c) = get_char_pressed() {
+                if c.is_ascii_hexdigit() && t.len() < 6 {
+                    t.push(c.to_ascii_uppercase());
+                }
+            }
+            if is_key_pressed(KeyCode::Backspace) {
+                t.pop();
+            }
+            if is_key_pressed(KeyCode::Escape) {
+                self.typing = None;
+            } else if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter) {
+                let t = self.typing.take().unwrap();
+                out = if t.len() == 6 { PickOut::Set(format!("#{t}")) } else { PickOut::Toast("Use six hex digits, like F4B6C8.".into()) };
+            }
+        } else {
+            if is_mouse_button_pressed(MouseButton::Left) {
+                if ui.hover(bx, by, boxs, boxs) {
+                    self.drag = Some(true);
+                } else if ui.hover(sat_x, by, 28.0, boxs) {
+                    self.drag = Some(false);
+                } else if ui.hover(cur_x, by + 170.0, 120.0, 32.0) {
+                    self.typing = Some(String::new());
+                }
+            }
+            if !is_mouse_button_down(MouseButton::Left) {
+                self.drag = None;
+            }
+            if let Some(on_box) = self.drag {
+                let (mx, my) = mouse_position();
+                let (mx, my) = (mx / ui.s, my / ui.s);
+                if on_box {
+                    hue = (359.99 * (mx - bx) / boxs).clamp(0.0, 359.99);
+                    val = ((my - by) / boxs).clamp(0.0, 1.0);
+                } else {
+                    sat = ((my - by) / boxs).clamp(0.0, 1.0);
+                }
+                let h = to_hex(hsv_to_rgb(hue, 1.0 - sat, 1.0 - val));
+                if h != cur_hex {
+                    out = PickOut::Set(h.clone());
+                }
+                self.hsv = Some((id, h, hue, sat, val));
+            }
+        }
+
+        let key = (sat * 255.0) as u32;
+        if self.tex.as_ref().map(|p| p.1) != Some(key) {
+            let n = 96u16;
+            let mut img = Image::gen_image_color(n, n, WHITE);
+            for yy in 0..n {
+                for xx in 0..n {
+                    let c = hsv_to_rgb(359.99 * xx as f32 / (n - 1) as f32, 1.0 - sat, 1.0 - yy as f32 / (n - 1) as f32);
+                    img.set_pixel(xx as u32, yy as u32, c);
+                }
+            }
+            let t = Texture2D::from_image(&img);
+            t.set_filter(FilterMode::Linear);
+            self.tex = Some((t, key));
+        }
+        if let Some((t, _)) = &self.tex {
+            ui.image(t, bx, by, boxs, boxs, WHITE);
+        }
+        ui.rect(bx + boxs * hue / 360.0 - 6.0, by + boxs * val - 6.0, 12.0, 12.0, WHITE);
+        ui.rect(bx + boxs * hue / 360.0 - 4.0, by + boxs * val - 4.0, 8.0, 8.0, hsv_to_rgb(hue, 1.0 - sat, 1.0 - val));
+        // saturation bar: full colour at the top, grey at the bottom
+        let steps = 24;
+        for i in 0..steps {
+            let f = i as f32 / steps as f32;
+            ui.rect(sat_x, by + f * boxs, 28.0, boxs / steps as f32 + 0.5, hsv_to_rgb(hue, 1.0 - f, 1.0 - val));
+        }
+        ui.rect(sat_x - 4.0, by + boxs * sat - 2.0, 36.0, 4.0, WHITE);
+        ui.rect(cur_x, by, 120.0, 120.0, parse_hex(cur_hex).unwrap_or(WHITE));
+        ui.text(cur_hex, cur_x, by + 142.0, 20.0, TEXT);
+        let hot = ui.hover(cur_x, by + 170.0, 120.0, 32.0);
+        ui.rect(cur_x, by + 170.0, 120.0, 32.0, if hot || self.typing.is_some() { alpha(ui.accent, 0.3) } else { SURFACE2 });
+        let t = match &self.typing {
+            Some(t) => format!("#{t}_"),
+            None => "Type a hex code".into(),
+        };
+        ui.text_ex(&t, cur_x + 60.0, by + 186.0, 15.0, if self.typing.is_some() { TEXT } else { DIM }, Align::Center, Some(112.0), false);
         out
     }
 }
@@ -720,7 +743,7 @@ mod tests {
 
     #[test]
     fn gradient_stops() {
-        let t = Theme { colors: vec![hex(0xff0000), hex(0x0000ff)], mode: Mode::Gradient, speed: 1.0, overridden: false };
+        let t = Theme { colors: vec![hex(0xff0000), hex(0x0000ff)], mode: Mode::Gradient, speed: 1.0 };
         assert_eq!(to_hex(t.color_at(0.0)), "#FF0000");
         assert_eq!(to_hex(t.color_at(0.5)), "#0000FF");
         assert_eq!(to_hex(t.color_at(1.0)), "#FF0000");
