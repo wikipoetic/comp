@@ -5,3 +5,9 @@
 /Program/
 # plugins are the player's own
 /plugins/
+# a game folder in the checkout
+/Save/
+/Cache/
+/Logs/
+/dist/
+/nowplaying.txt
