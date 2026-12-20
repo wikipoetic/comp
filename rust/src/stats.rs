@@ -962,7 +962,8 @@ pub fn top_plays(d: &Data, cat: usize, limit: usize, e: &Estimate) -> Vec<TopRow
             }
         }
         let mut v: Vec<TopRow> = best.into_values().collect();
-        v.sort_by(|a, b| b.value.total_cmp(&a.value));
+        // ties in play order: the map's own order changes from call to call
+        v.sort_by(|a, b| b.value.total_cmp(&a.value).then(a.play.cmp(&b.play)));
         v.truncate(limit);
         v
     };

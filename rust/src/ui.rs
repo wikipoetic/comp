@@ -35,14 +35,15 @@ pub fn alpha(c: Color, a: f32) -> Color {
 
 /// Difficulty colours (Rebirth's defaults, which comp keeps).
 pub fn diff_color(d: &str) -> Color {
-    hex(match d {
-        "Beginner" => 0x66ccff,
-        "Easy" => 0x099948,
-        "Medium" => 0xddaa00,
-        "Hard" => 0xff6666,
-        "Challenge" => 0xc97bff,
-        _ => 0x666666,
-    })
+    let (key, own) = match d {
+        "Beginner" => ("difficulty.Beginner", 0x66ccff),
+        "Easy" => ("difficulty.Easy", 0x099948),
+        "Medium" => ("difficulty.Medium", 0xddaa00),
+        "Hard" => ("difficulty.Hard", 0xff6666),
+        "Challenge" => ("difficulty.Challenge", 0xc97bff),
+        _ => ("difficulty.Edit", 0x666666),
+    };
+    crate::palette::get(key, hex(own))
 }
 
 pub fn diff_short(d: &str) -> &'static str {
@@ -58,7 +59,9 @@ pub fn diff_short(d: &str) -> &'static str {
 
 /// comp's eval judgment colours.
 pub fn judge_color(i: usize) -> Color {
-    hex([0x9ad8ff, 0xf4e28c, 0x8ee39a, 0x6fb3f2, 0xd58cf2, 0xf38b8b][i.min(5)])
+    const KEYS: [&str; 6] = ["judgment.0", "judgment.1", "judgment.2", "judgment.3", "judgment.4", "judgment.5"];
+    let i = i.min(5);
+    crate::palette::get(KEYS[i], hex([0x9ad8ff, 0xf4e28c, 0x8ee39a, 0x6fb3f2, 0xd58cf2, 0xf38b8b][i]))
 }
 
 /// U.spaced: "MSD" -> "M S D".
@@ -143,6 +146,11 @@ pub struct Ui {
     /// System font for text Inter has no glyphs for (Japanese titles, ★),
     /// loaded the first time such text is drawn.
     fallback: std::cell::OnceCell<Option<Font>>,
+    /// the look's own bitmap fonts and the theme they're from
+    faces: Option<(&'static str, crate::sm_font::Faces)>,
+    /// the install's Themes folder, for the pictures the looks use
+    themes: PathBuf,
+    pics: std::cell::RefCell<HashMap<String, Option<Texture2D>>>,
 }
 
 /// Text Inter can't draw: CJK, kana, hangul, fullwidth forms, most symbols.
@@ -167,14 +175,20 @@ impl Ui {
         let logo = Texture2D::from_file_with_format(LOGO, Some(ImageFormat::Png));
         logo.set_filter(FilterMode::Linear);
         let theme = crate::comp_theme::Theme { colors: vec![accent], ..Default::default() };
-        Ui { regular, bold, chosen: None, logo, accent, theme, look: &crate::look::LOOKS[0], s: 1.0, images: ImageCache::new(), media: crate::media::MediaCache::new(), fallback: std::cell::OnceCell::new() }
+        Ui { regular, bold, chosen: None, logo, accent, theme, look: &crate::look::LOOKS[0], s: 1.0, images: ImageCache::new(), media: crate::media::MediaCache::new(), fallback: std::cell::OnceCell::new(), faces: None, themes: PathBuf::new(), pics: Default::default() }
     }
 
     /// Use comp's theme (and skin) from the settings.
     pub fn set_theme(&mut self, cfg: &crate::config::GameConfig) {
         self.look = Look::from_cfg(cfg);
+        crate::palette::load(cfg);
+        self.themes = cfg.game_dir.join("Themes");
+        if self.faces.as_ref().map(|f| f.0) != Some(self.look.name) {
+            let own = self.look.kind != crate::look::Kind::Comp;
+            self.faces = own.then(|| crate::sm_font::Faces::load(&self.themes.join(self.look.name))).flatten().map(|f| (self.look.name, f));
+        }
         self.theme = match self.look.accent_for(cfg) {
-            Some(c) => crate::comp_theme::Theme { colors: vec![c], ..Default::default() },
+            Some(c) => crate::comp_theme::Theme { colors: vec![crate::palette::get("main.positive", c)], ..Default::default() },
             None => crate::comp_theme::Theme::from_cfg(cfg),
         };
         self.accent = self.theme.accent();
@@ -264,8 +278,34 @@ impl Ui {
         TextParams { font: Some(font), font_size: em as u16, color, ..Default::default() }
     }
 
+    /// The look's bitmap font for text of this size, if it has every letter.
+    fn face(&self, t: &str, size_px: f32) -> Option<&crate::sm_font::SmFont> {
+        let f = &self.faces.as_ref()?.1;
+        Some(if size_px > 34.0 { &f.large } else { &f.normal }).filter(|f| f.has(t))
+    }
+
+    /// A picture from a theme's Graphics folder, read the first time it's
+    /// asked for. `name`: "Rebirth/exit.png".
+    pub fn pic(&self, name: &str) -> Option<Texture2D> {
+        if let Some(p) = self.pics.borrow().get(name) {
+            return p.clone();
+        }
+        let (theme, file) = name.split_once('/')?;
+        let img = std::fs::read(self.themes.join(theme).join("Graphics").join(file)).ok().and_then(|b| Image::from_file_with_format(&b, None).ok());
+        let tex = img.map(|i| {
+            let t = Texture2D::from_image(&i);
+            t.set_filter(FilterMode::Linear);
+            t
+        });
+        self.pics.borrow_mut().insert(name.to_string(), tex.clone());
+        tex
+    }
+
     /// Width of `t` in units.
     pub fn measure(&self, t: &str, size: f32, bold: bool) -> f32 {
+        if let Some(f) = self.face(t, size * self.s) {
+            return f.measure(t) * size / f.size;
+        }
         let p = self.params(t, size, bold, WHITE);
         measure_text(t, p.font, p.font_size, 1.0).width / self.s
     }
@@ -278,6 +318,9 @@ impl Ui {
             return;
         }
         let color = self.painted(color, x * self.s).unwrap_or_else(|| self.color(color));
+        if let Some(f) = self.face(t, size * self.s) {
+            return self.face_text(f, t, (x * self.s, y * self.s), size * self.s, color, align, max.map(|m| m * self.s));
+        }
         let mut p = self.params(t, size, bold, color);
         let mut w = self.measure(t, size, bold);
         if let Some(m) = max {
@@ -293,6 +336,45 @@ impl Ui {
         };
         let cap = p.font_size as f32 * 0.727;
         draw_text_ex(t, x0 * self.s, y * self.s + cap / 2.0, p);
+    }
+
+    /// Bitmap text in pixels, centred on y.
+    #[allow(clippy::too_many_arguments)]
+    fn face_text(&self, f: &crate::sm_font::SmFont, t: &str, (x, y): (f32, f32), size: f32, color: Color, align: Align, max: Option<f32>) {
+        let k = size / f.size;
+        let w = f.measure(t) * k;
+        let squeeze = max.filter(|&m| w > m && w > 0.0).map_or(1.0, |m| m / w);
+        let left = match align {
+            Align::Left => 0.0,
+            Align::Center => w * squeeze / 2.0,
+            Align::Right => w * squeeze,
+        };
+        f.draw(t, x - left, y, k * squeeze, k, color);
+    }
+
+    /// Text in Rebirth's menu font (its title and help screens); the normal
+    /// font elsewhere.
+    #[allow(clippy::too_many_arguments)]
+    pub fn menu_text(&self, t: &str, x: f32, y: f32, size: f32, color: Color, align: Align, max: Option<f32>, bold: bool) {
+        match self.faces.as_ref().and_then(|f| f.1.menu.as_ref()).map(|m| if bold { &m.1 } else { &m.0 }).filter(|f| f.has(t)) {
+            Some(f) => self.face_text(f, t, (x * self.s, y * self.s), size * self.s, self.color(color), align, max.map(|m| m * self.s)),
+            None => self.text_ex(t, x, y, size, color, align, max, bold),
+        }
+    }
+
+    /// Text that is a button: it dims under the mouse. True when clicked.
+    #[allow(clippy::too_many_arguments)]
+    pub fn link(&self, t: &str, x: f32, y: f32, size: f32, color: Color, align: Align, max: Option<f32>, bold: bool) -> bool {
+        let w = self.measure(t, size, bold).min(max.unwrap_or(f32::MAX));
+        let left = match align {
+            Align::Left => x,
+            Align::Center => x - w / 2.0,
+            Align::Right => x - w,
+        };
+        let area = (left - 4.0, y - size * 0.5, w + 8.0, size);
+        let hot = self.hover(area.0, area.1, area.2, area.3);
+        self.text_ex(t, x, y, size, if hot { alpha(color, color.a * 0.6) } else { color }, align, max, bold);
+        self.clicked(area.0, area.1, area.2, area.3)
     }
 
     /// U.text: normal font, left aligned.
@@ -313,6 +395,14 @@ impl Ui {
             return 0.0;
         }
         let color = self.painted(color, x).unwrap_or_else(|| self.color(color));
+        if let Some(f) = self.face(t, size) {
+            let k = size / f.size;
+            let w = f.measure(t) * k;
+            let sx = max.filter(|&m| w > m && m > 0.0).map_or(1.0, |m| m / w);
+            let cap = size * 0.72;
+            f.draw(t, x - ha * w * sx, y - va * cap + cap / 2.0, k * sx, k, color);
+            return w * sx;
+        }
         let (font, scale) = self.font_for(t, bold);
         let fs = (size * scale).round().clamp(4.0, 400.0) as u16;
         let d = measure_text(t, Some(font), fs, 1.0);
@@ -329,6 +419,9 @@ impl Ui {
     }
 
     pub fn measure_px(&self, t: &str, size: f32) -> f32 {
+        if let Some(f) = self.face(t, size) {
+            return f.measure(t) * size / f.size;
+        }
         let (font, scale) = self.font_for(t, false);
         measure_text(t, Some(font), (size * scale).round().max(5.0) as u16, 1.0).width
     }
@@ -362,6 +455,20 @@ impl Ui {
     pub fn clicked(&self, x: f32, y: f32, w: f32, h: f32) -> bool {
         is_mouse_button_pressed(MouseButton::Left) && self.hover(x, y, w, h)
     }
+}
+
+/// For checks: with ETTERNA_RS_SHOTS=<folder>, a file "take" there holding a
+/// name saves this frame as <name>.png beside it. Call before next_frame.
+pub fn check_shot() {
+    thread_local!(static DIR: Option<PathBuf> = std::env::var_os("ETTERNA_RS_SHOTS").map(PathBuf::from));
+    DIR.with(|d| {
+        let Some(d) = d else { return };
+        let take = d.join("take");
+        if let Ok(name) = std::fs::read_to_string(&take) {
+            let _ = std::fs::remove_file(&take);
+            get_screen_data().export_png(&d.join(format!("{}.png", name.trim())).to_string_lossy());
+        }
+    });
 }
 
 /// A rectangle in screen pixels, `c0` on the left edge fading to `c1` on the right.

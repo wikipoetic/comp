@@ -139,15 +139,48 @@ fn pack_from_json(d: &Value) -> PackInfo {
     p
 }
 
+/// Packs with these tags: any of them, or all.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TagFilter {
+    pub tags: Vec<String>,
+    pub any: bool,
+}
+
+impl TagFilter {
+    /// The index's filter_by, as DownloadManager builds it.
+    fn expression(&self) -> Option<String> {
+        if self.tags.is_empty() {
+            return None;
+        }
+        let tags: Vec<String> = self.tags.iter().map(|t| format!("`{}`", t.replace('`', ""))).collect();
+        Some(if self.any { format!("tags:=[{}]", tags.join(",")) } else { tags.iter().map(|t| format!("tags:={t}")).collect::<Vec<_>>().join(" && ") })
+    }
+}
+
+/// Every pack tag by kind (DownloadManager::GetPackTags): "pack_bundle"
+/// holds the core bundles.
+pub fn pack_tags(base_url: &str) -> Result<Vec<(String, Vec<String>)>> {
+    let v: Value = agent().get(&format!("{base_url}/api/client/tags")).set("Accept", "application/json").call().map_err(|e| anyhow!("pack tags: {e}"))?.into_json()?;
+    let data = v.get("data").and_then(|d| d.as_object()).ok_or_else(|| anyhow!("pack tags: no data field"))?;
+    Ok(data.iter().filter_map(|(k, v)| Some((k.clone(), v.as_array()?.iter().filter_map(|t| t.as_str().map(String::from)).collect()))).collect())
+}
+
 /// Search packs by name; an empty query lists the most played.
 /// Returns (total found, this page).
 pub fn search(prefs: &DownloadPrefs, query: &str, page: u32, per_page: u32) -> Result<(u64, Vec<PackInfo>)> {
+    search_tagged(prefs, query, &TagFilter::default(), page, per_page)
+}
+
+pub fn search_tagged(prefs: &DownloadPrefs, query: &str, filter: &TagFilter, page: u32, per_page: u32) -> Result<(u64, Vec<PackInfo>)> {
     let q = query.trim();
     let mut s = json!({"collection": "packs", "q": if q.is_empty() { "*" } else { q }, "query_by": "name"});
     if q.is_empty() {
         s["sort_by"] = json!("play_count:desc");
     } else {
         s["num_typos"] = json!("1");
+    }
+    if let Some(f) = filter.expression() {
+        s["filter_by"] = json!(f);
     }
     let resp: Value = agent()
         .post(&format!("{}/multi_search", prefs.search_url))

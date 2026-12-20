@@ -837,6 +837,12 @@ impl Plugins {
         self.list.iter().any(|p| p.hook(h).is_some())
     }
 
+    /// The chart's overall MSD at `rate`, when known.
+    pub fn msd(&self, rate: f32) -> Option<f32> {
+        let c = self.chart.as_ref().filter(|c| !c.msd.is_empty())?;
+        Some(crate::library::msd_at(&c.msd, rate, 0))
+    }
+
     /// The chart's facts, with its MSD at `rate`.
     pub fn chart(&self, rate: f32) -> Facts {
         const SKILLS: [&str; 8] = ["overall", "stream", "jumpstream", "handstream", "stamina", "jackspeed", "chordjack", "technical"];

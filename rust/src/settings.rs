@@ -441,7 +441,7 @@ fn speed_value(s: ScrollSpeed) -> f32 {
 // ---- lists read once from the install
 
 /// THEME:GetLanguages: the language files of the themes comp uses.
-fn languages(cfg: &GameConfig) -> &'static [(String, String)] {
+pub fn language_list(cfg: &GameConfig) -> &'static [(String, String)] {
     static L: OnceLock<Vec<(String, String)>> = OnceLock::new();
     L.get_or_init(|| {
         let mut v: Vec<String> = Vec::new();
@@ -638,7 +638,8 @@ fn comp_appearance() -> Vec<Opt> {
     const FONTS: &[(&str, &str)] = &[("Inter", "inter"), ("Manrope · clean", "manrope"), ("Montserrat · bold", "montserrat"), ("Plus Jakarta Sans · bold, clean", "jakarta")];
     const SKINS: &[(&str, &str)] = &[("Default", "Default"), ("Christmas", "Christmas")];
     vec![
-        look_option(),
+        open_button("Theme Colours", "Make your own: up to four colours, still or moving gradients, with a colour picker.", "theme"),
+        open_button("Skin Editor", "Change how notes and receptors look: colour lanes or snaps, receptor size, long note width, hit lighting, playfield width. Save a copy of any noteskin to edit it.", "skin"),
         comp_toggle("Theme's Own Colour", crate::look::OWN_COLORS, true, "Til Death and Rebirth: keep the theme's highlight colour. Off: use the colours you picked. comp's theme always uses yours."),
         comp_list("Font", "Font", "The font for every comp screen: Inter, Manrope (clean), Montserrat (bold) or Plus Jakarta Sans (bold and clean). The screen reloads to switch.", "inter", FONTS),
         comp_list("Skin", "Skin", "Christmas: snow falls behind the menus and accents turn white. Your accent colour comes back when you switch to Default.", "Default", SKINS),
@@ -923,6 +924,7 @@ fn pages() -> Vec<Page> {
         pc_num("Lane Cover Height", "GameplaySizes.CoverHeight", "How much of the lane the cover hides.", 0.0, 480.0, 1.0, 10.0, 0, false),
     ];
     let elements1 = vec![
+        open_button("Customize Playfield", "Drag and resize everything on the gameplay screen, while the selected song plays by itself.", "customize"),
         pc_toggle("BPM Display", "BPMDisplay", "Toggle the BPM display."),
         pc_toggle("Rate Display", "RateDisplay", "Toggle the music rate display."),
         pc_toggle("Percent Display", "DisplayPercent", "Toggle the wife percent display."),
@@ -960,7 +962,7 @@ fn pages() -> Vec<Page> {
         pc_toggle("NPS Graph", "NPSGraph", "Toggle the notes per second graph. Displays the NPS over time."),
     ];
     let global1 = vec![
-        pref_dynamic("Language", "Language", "Modify the game language.", "en", |c| languages(c).to_vec()),
+        pref_dynamic("Language", "Language", "Modify the game language.", "en", |c| language_list(c).to_vec()),
         look_option(),
         opt(
             "Display Mode",
@@ -1020,6 +1022,13 @@ fn pages() -> Vec<Page> {
         pref_framelimit("Frame Limit Gameplay", "FrameLimitGameplay", "Set the FPS Cap for the game inside of gameplay only. 0 is unlimited. Only works when VSync is off."),
     ];
     let theme1 = vec![
+        comp_toggle(
+            "Chart Preview",
+            "ChartPreview",
+            true,
+            "Watch the chart scroll with the music before you play: the Preview tab in song select, Space, or click the density graph. Off hides it.",
+        ),
+        pref_toggle("4K Only", "Comp4KOnly", false, "On: hide every chart that isn't 4K (5K, 6K, 7K, 8K, ...). Songs with no 4K chart leave the wheel. Off shows every keymode."),
         theme_toggle("Music Wheel Position", "WheelPosition", "Set the side of the screen for the music wheel.", ("Left", "Right"), false),
         theme_toggle("Music Wheel Banners", "WheelBanners", "Toggle the banners on the music wheel.", ("On", "Off"), false),
         theme_choice("Music Wheel Speed", "WheelSpeed", "Set the spin speed of the music wheel.", (5..=50).map(|i| (i.to_string(), i as f64)).collect()),
@@ -1083,6 +1092,12 @@ fn pages() -> Vec<Page> {
         open_button("Test Input", "Enter a screen to test all input devices.", "testinput"),
     ];
     let profiles = vec![
+        open_button("Switch Profile", "Play with another of comp's profiles.", "profiles"),
+        open_button(
+            "Import Etterna Profiles",
+            "Copy your Etterna profiles into comp: scores, name, playfield layout and avatar. Your dan is then estimated from all your Etterna plays. Etterna's files are only read.",
+            "import-etterna",
+        ),
         button("Create Profile", "Create a new profile.", "profile", |_| {
             Some("The port reads profiles from comp's Save and doesn't create them; make one in comp.".into())
         }),
@@ -1101,7 +1116,7 @@ fn pages() -> Vec<Page> {
         ),
     ];
 
-    // comp's Presets page
+    // comp's own
     let comp_playfield = vec![
         pc_toggle("Chart Dan", "CompChartDan", "Show the chart's dan (badge and skill tile) during gameplay. 4K only. Move it in Customize Playfield."),
         pc_toggle("Player Stats", "CompPlayerStats", "Show your dan and rating and the chart's MSD at this rate during gameplay. Move it in Customize Playfield."),
@@ -1110,15 +1125,6 @@ fn pages() -> Vec<Page> {
             "CompLiveMSD",
             "Show what the play is worth right now: the MSD (overall SSR) your current wife% would give. Move it in Customize Playfield.",
         ),
-    ];
-    let comp_song_select = vec![
-        comp_toggle(
-            "Chart Preview",
-            "ChartPreview",
-            true,
-            "Watch the chart scroll with the music before you play: the Preview tab in song select, Space, or click the density graph. Off hides it.",
-        ),
-        pref_toggle("4K Only", "Comp4KOnly", false, "On: hide every chart that isn't 4K (5K, 6K, 7K, 8K, ...). Songs with no 4K chart leave the wheel. Off shows every keymode."),
     ];
     let comp_online = vec![
         pref_toggle(
@@ -1154,16 +1160,12 @@ fn pages() -> Vec<Page> {
         ),
         open_button("Upload Scores", "Send every personal best set in the port that EtternaOnline doesn't have yet.", "upload"),
     ];
-    let comp_extras = vec![
-        open_button("Skin Editor", "Change how notes and receptors look: colour lanes or snaps, receptor size, long note width, hit lighting, playfield width. Save a copy of any noteskin to edit it.", "skin"),
-        open_button("Theme", "Pick a theme or make your own: up to four colours, still or moving gradients, with a colour picker.", "theme"),
+    let comp_pages = vec![
+        open_button("Dans", "Your dan ratings and the charts behind them.", "dans"),
+        open_button("Stats", "Your plays, ratings and accuracy over time.", "stats"),
+        open_button("Profile", "Your profile page: banner, ratings, dans and best plays.", "profile-page"),
         open_button("Discord Rich Presence", "Choose what Discord shows while you play: map, rate, MSD, dans, your own text. With a live preview.", "discord"),
         open_button("Look Up a Player", "Type an EtternaOnline username to see that player's dan estimate, worked out from their online scores.", "lookup"),
-        open_button(
-            "Import Etterna Profiles",
-            "Copy your Etterna profiles into comp: scores, name, playfield layout and avatar. Your dan is then estimated from all your Etterna plays. Etterna's files are only read.",
-            "import-etterna",
-        ),
         open_button("Import Maps", "Find mania maps from osu!lazer, osu! and Quaver on this PC and add them as packs named after each game.", "import-maps"),
         button("Reset Port Settings", "Forget every change made here and go back to what comp's Save says. Presets you saved stay.", "reset", |c| {
             c.reset_overrides();
@@ -1171,44 +1173,34 @@ fn pages() -> Vec<Page> {
         }),
     ];
 
+    let cat = |title: &'static str, opts: Vec<Opt>| Category { title, opts };
     vec![
         Page {
             title: "Player",
             cats: vec![
-                Category { title: "Essential Options", opts: essential },
-                Category { title: "Appearance Options", opts: appearance },
-                Category { title: "Invalidating Options", opts: invalidating },
-                Category { title: "Playfield Layout", opts: layout },
+                cat("Essential Options", essential),
+                cat("Appearance Options", appearance),
+                cat("Invalidating Options", invalidating),
+                cat("Playfield Presets", preset_options()),
+                cat("Playfield Layout", layout),
             ],
         },
-        Page {
-            title: "Presets",
-            cats: vec![
-                Category { title: "Playfield Presets", opts: preset_options() },
-                Category { title: "comp Playfield", opts: comp_playfield },
-                Category { title: "comp Appearance", opts: comp_appearance() },
-                Category { title: "comp Song Select", opts: comp_song_select },
-                Category { title: "comp Online", opts: comp_online },
-                Category { title: "comp Extras", opts: comp_extras },
-                Category { title: PLUGINS, opts: plugin_options(&[]) },
-            ],
-        },
-        Page {
-            title: "Gameplay",
-            cats: vec![Category { title: "Gameplay Elements 1", opts: elements1 }, Category { title: "Gameplay Elements 2", opts: elements2 }],
-        },
+        Page { title: "Gameplay", cats: vec![cat("Gameplay Elements 1", elements1), cat("Gameplay Elements 2", elements2), cat("Dan and MSD Elements", comp_playfield)] },
         Page {
             title: "Graphics",
             cats: vec![
-                Category { title: "Global Options 1", opts: global1 },
-                Category { title: "Global Options 2", opts: global2 },
-                Category { title: "Theme Options 1", opts: theme1 },
-                Category { title: "Theme Options 2", opts: theme2 },
+                cat("Global Options 1", global1),
+                cat("Global Options 2", global2),
+                cat("Theme Options 1", theme1),
+                cat("Theme Options 2", theme2),
+                cat("Colours, Font and Skin", comp_appearance()),
             ],
         },
-        Page { title: "Sound", cats: vec![Category { title: "Sound Options", opts: sound }] },
-        Page { title: "Input", cats: vec![Category { title: "Input Options", opts: input }] },
-        Page { title: "Profiles", cats: vec![Category { title: "Profile Options", opts: profiles }] },
+        Page { title: "Sound", cats: vec![cat("Sound Options", sound)] },
+        Page { title: "Input", cats: vec![cat("Input Options", input)] },
+        Page { title: "Profiles", cats: vec![cat("Profile Options", profiles), cat("EtternaOnline", comp_online)] },
+        // what only comp has and fits nowhere else
+        Page { title: "comp", cats: vec![cat("comp Pages and Tools", comp_pages), cat(PLUGINS, plugin_options(&[]))] },
     ]
 }
 
@@ -1220,14 +1212,29 @@ enum Line {
 }
 
 // panel geometry, 1080p units (settings.lua)
-const PX: f32 = 1138.0;
+/// The panel's left edge: 'Til Death's wheel is on the right.
+fn left(ui: &Ui) -> f32 {
+    if ui.look.kind == crate::look::Kind::TilDeath {
+        22.0
+    } else {
+        ui.w() - PW
+    }
+}
 const PY: f32 = 109.0;
 const PW: f32 = 782.0;
-const PH: f32 = 971.0;
+/// The panel's height and how many rows it shows: 'Til Death's footer is
+/// under it.
+fn size(ui: &Ui) -> (f32, usize) {
+    if ui.look.kind == crate::look::Kind::TilDeath {
+        (851.0, 15)
+    } else {
+        (971.0, 18)
+    }
+}
 const ROWS_Y: f32 = 218.0;
 const PITCH: f32 = 672.0 / 18.0;
-const SLOTS: usize = 18;
-const VALUE_X: f32 = PX + 12.0 + 303.25;
+/// The values, from the panel's left edge.
+const VALUE: f32 = 12.0 + 303.25;
 /// maxChoicesVisibleMultiChoice
 const MULTI_VISIBLE: usize = 4;
 const MSG_SECONDS: f64 = 4.0;
@@ -1236,7 +1243,7 @@ const MSG_SECONDS: f64 = 4.0;
 fn multi_layout(ui: &Ui, names: &[&str], sub: usize) -> Vec<(usize, f32, f32)> {
     let s = ui.s;
     let start = (sub / MULTI_VISIBLE) * MULTI_VISIBLE;
-    let mut x = VALUE_X;
+    let mut x = left(ui) + VALUE;
     let mut out = Vec::new();
     for (i, n) in names.iter().enumerate().skip(start).take(MULTI_VISIBLE) {
         let w = (ui.measure_px(n, 36.0 * 0.7 * s) / s).min(150.0);
@@ -1345,6 +1352,7 @@ impl Settings {
     fn input(&mut self, ui: &Ui, cfg: &mut GameConfig, up: bool, down: bool, left: bool, right: bool, ok: bool, back: bool, out: &mut Out) {
         let ctrl = is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
         let s = ui.s;
+        let (px, slots) = (self::left(ui), size(ui).1);
         let mut lines = self.lines();
         let n = lines.len();
         self.cursor = self.cursor.min(n - 1);
@@ -1371,7 +1379,7 @@ impl Settings {
         // mouse: tabs, rows (left click forward, right click back, wheel changes)
         let tab_w = PW / self.pages.len() as f32;
         for i in 0..self.pages.len() {
-            if ui.clicked(PX + i as f32 * tab_w, PY + 44.0, tab_w, 44.0) {
+            if ui.clicked(px + i as f32 * tab_w, PY + 44.0, tab_w, 44.0) {
                 self.set_page(i);
                 lines = self.lines();
             }
@@ -1382,7 +1390,7 @@ impl Settings {
         let mut clicked_choice = None;
         let (mx, my) = mouse_position();
         let (mx, my) = (mx / s, my / s);
-        if mx >= PX && mx < PX + PW && my >= ROWS_Y && my < ROWS_Y + PITCH * SLOTS as f32 {
+        if mx >= px && mx < px + PW && my >= ROWS_Y && my < ROWS_Y + PITCH * slots as f32 {
             let slot = ((my - ROWS_Y) / PITCH) as usize + self.scroll;
             if slot < n {
                 if mouse_delta_position().length() > 0.0 {
@@ -1404,10 +1412,10 @@ impl Settings {
                     if let Some(names) = &multi {
                         let sub = if slot == before { self.sub } else { 0 };
                         clicked_choice = multi_layout(ui, names, sub).into_iter().find(|(_, x, w)| mx >= *x - 6.0 && mx < x + w + 6.0).map(|c| c.0);
-                        if clicked_choice.is_none() && mx > PX + 282.0 {
+                        if clicked_choice.is_none() && mx > px + 282.0 {
                             dir = 1;
                         }
-                    } else if mx > PX + 282.0 {
+                    } else if mx > px + 282.0 {
                         dir = 1;
                     } else {
                         activate = true;
@@ -1434,10 +1442,10 @@ impl Settings {
         if self.cursor < self.scroll {
             self.scroll = self.cursor;
         }
-        if self.cursor >= self.scroll + SLOTS {
-            self.scroll = self.cursor + 1 - SLOTS;
+        if self.cursor >= self.scroll + slots {
+            self.scroll = self.cursor + 1 - slots;
         }
-        self.scroll = self.scroll.min(n.saturating_sub(SLOTS));
+        self.scroll = self.scroll.min(n.saturating_sub(slots));
 
         let cur = lines[self.cursor.min(n - 1)];
         match cur {
@@ -1500,22 +1508,23 @@ impl Settings {
     }
 
     fn draw(&self, ui: &Ui, cfg: &GameConfig) {
+        let (px, (ph, slots)) = (left(ui), size(ui));
         let s = ui.s;
         let lines = self.lines();
         let tab_w = PW / self.pages.len() as f32;
         let primary = hex(0xe6e6e8);
         let secondary = ui.color(hex(0x9a9aa2));
         let t = |txt: &str, x: f32, y: f32, z: f32, c: Color, ha: f32, max: Option<f32>| ui.text_px(txt, x * s, y * s, 36.0 * z * s, c, ha, 0.5, max.map(|m| m * s), false) / s;
-        ui.rect(PX, PY, PW, PH, alpha(hex(0x0b0b0c), 0.6));
-        ui.rect(PX, PY, PW, 88.0, alpha(hex(0x141416), 0.6));
-        ui.rect(PX, PY + PH - 99.0, PW, 99.0, alpha(hex(0x141416), 0.6));
-        t("Options", PX + 12.0, PY + 22.0, 0.8, primary, 0.0, None);
+        ui.rect(px, PY, PW, ph, alpha(hex(0x0b0b0c), 0.6));
+        ui.rect(px, PY, PW, 88.0, alpha(hex(0x141416), 0.6));
+        ui.rect(px, PY + ph - 99.0, PW, 99.0, alpha(hex(0x141416), 0.6));
+        t("Options", px + 12.0, PY + 22.0, 0.8, primary, 0.0, None);
         // one size for every tab, small enough that the widest title fits
         let widest = self.pages.iter().map(|p| ui.measure_px(p.title, 36.0 * 0.8 * s) / s).fold(1.0, f32::max);
         let tab_z = 0.8 * ((tab_w - 16.0) / widest).min(1.0);
         for (i, p) in self.pages.iter().enumerate() {
-            let cx = PX + (i as f32 + 0.5) * tab_w;
-            let hot = ui.hover(PX + i as f32 * tab_w, PY + 44.0, tab_w, 44.0);
+            let cx = px + (i as f32 + 0.5) * tab_w;
+            let hot = ui.hover(px + i as f32 * tab_w, PY + 44.0, tab_w, 44.0);
             let c = if i == self.page { ui.accent } else { alpha(primary, if hot { 0.6 } else { 1.0 }) };
             t(p.title, cx, PY + 66.0, tab_z, c, 0.5, Some(tab_w - 8.0));
             if i == self.page {
@@ -1523,7 +1532,7 @@ impl Settings {
             }
         }
         let page = &self.pages[self.page];
-        let x0 = PX + 12.0;
+        let x0 = px + 12.0;
         let arrow = |cx: f32, y: f32, left: bool| {
             let (ax, ay, r) = (cx * s, y * s, 6.5 * s);
             if left {
@@ -1532,7 +1541,7 @@ impl Settings {
                 draw_triangle(vec2(ax - r * 0.6, ay - r), vec2(ax - r * 0.6, ay + r), vec2(ax + r * 0.7, ay), secondary);
             }
         };
-        for (slot, line) in lines.iter().enumerate().skip(self.scroll).take(SLOTS) {
+        for (slot, line) in lines.iter().enumerate().skip(self.scroll).take(slots) {
             let y = ROWS_Y + PITCH * (slot - self.scroll) as f32 + PITCH / 2.0;
             let selected = slot == self.cursor;
             match *line {
@@ -1561,11 +1570,11 @@ impl Settings {
                             let v = get(cfg);
                             let vw = (ui.measure_px(&v, 36.0 * 0.7 * s) / s).min(440.0);
                             if selected {
-                                ui.rect(VALUE_X, y - 13.5, vw, 27.0, alpha(ui.accent, 0.22));
+                                ui.rect(px + VALUE, y - 13.5, vw, 27.0, alpha(ui.accent, 0.22));
                             }
                             arrow(x0 + 291.5, y, true);
-                            t(&v, VALUE_X, y, 0.7, secondary, 0.0, Some(440.0));
-                            arrow(VALUE_X + vw + 11.75, y, false);
+                            t(&v, px + VALUE, y, 0.7, secondary, 0.0, Some(440.0));
+                            arrow((px + VALUE) + vw + 11.75, y, false);
                         }
                         Kind::Multi(choices) => {
                             t(&o.title, x0, y, 0.7, primary, 0.0, Some(275.0));
@@ -1598,10 +1607,10 @@ impl Settings {
                 }
             }
         }
-        if lines.len() > SLOTS {
-            let frac = self.scroll as f32 / (lines.len() - SLOTS) as f32;
-            let track = PITCH * SLOTS as f32;
-            ui.rect(PX + PW - 6.0, ROWS_Y + frac * (track - 60.0), 3.0, 60.0, alpha(secondary, 0.5));
+        if lines.len() > slots {
+            let frac = self.scroll as f32 / (lines.len() - slots) as f32;
+            let track = PITCH * slots as f32;
+            ui.rect(px + PW - 6.0, ROWS_Y + frac * (track - 60.0), 3.0, 60.0, alpha(secondary, 0.5));
         }
 
         // explanation (2 lines max)
@@ -1628,20 +1637,20 @@ impl Settings {
             None => "",
         };
         for (i, r) in wrap(explain, 0.6).iter().take(2).enumerate() {
-            t(r, x0, PY + 905.0 + i as f32 * 28.0, 0.6, primary, 0.0, Some(PW - 24.0));
+            t(r, x0, PY + ph - 66.0 + i as f32 * 28.0, 0.6, primary, 0.0, Some(PW - 24.0));
         }
         match &self.msg {
             Some((m, at)) if get_time() - at < MSG_SECONDS => {
-                t(m, x0, PY + 862.0, 0.5, ui.accent, 0.0, Some(PW - 24.0));
+                t(m, x0, PY + ph - 109.0, 0.5, ui.accent, 0.0, Some(PW - 24.0));
             }
             _ => {
-                t("Saved in the port's own settings; comp's Save is untouched.", x0, PY + 862.0, 0.45, secondary, 0.0, Some(PW - 24.0));
+                t("Saved in the port's own settings; comp's Save is untouched.", x0, PY + ph - 109.0, 0.45, secondary, 0.0, Some(PW - 24.0));
             }
         }
 
         // the text prompt, over the bottom of the list
         if let Some(tp) = &self.typing {
-            let (bx, by, bw, bh) = (PX + 30.0, PY + 640.0, PW - 60.0, 190.0);
+            let (bx, by, bw, bh) = (px + 30.0, PY + ph - 331.0, PW - 60.0, 190.0);
             ui.rect(bx, by, bw, bh, alpha(hex(0x141416), 0.97));
             ui.rect(bx, by, bw, 3.0, ui.accent);
             for (i, r) in wrap(&tp.question, 0.6).iter().take(2).enumerate() {

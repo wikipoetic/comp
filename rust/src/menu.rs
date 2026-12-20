@@ -18,8 +18,26 @@ use crate::plugins::{self, Hook, Plugins};
 use crate::ui::{self, alpha, diff_color, diff_short, spaced, Align, Ui, BASE, DIM, FAINT, GOOD, BAD, LINE, SURFACE, SURFACE2, TEXT};
 use anyhow::Result;
 use macroquad::prelude::*;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+
+mod assets;
+mod bundles;
+mod colors;
+mod help;
+mod lang;
+mod options;
+mod packs;
+mod search;
+mod select;
+mod tabs;
+mod title;
+mod wheel;
+
+use select::{Ask, Popup};
+pub use wheel::WheelBox;
+use wheel::{Section, Sort, Wheel, SORTS};
 
 const COMP_VERSION: &str = "0.1.0";
 
@@ -51,9 +69,22 @@ enum Screen {
     Customize,
     /// a plugin's page (App::page)
     Plugin,
+    /// search and filters beside the wheel
+    Search,
+    /// the title screen's options and their pages
+    Options(options::Page),
+    Bundles,
+    Help,
+    Colors,
+    Assets,
 }
 
 impl Screen {
+    /// The wheel stands beside it, so its music goes on.
+    fn has_wheel(self) -> bool {
+        matches!(self, Screen::Select | Screen::Settings | Screen::Downloads | Screen::Plugin | Screen::Search | Screen::Assets)
+    }
+
     /// What plugins know it by.
     fn name(self) -> &'static str {
         match self {
@@ -72,6 +103,12 @@ impl Screen {
             Screen::SkinEditor => "skin",
             Screen::Customize => "customize",
             Screen::Plugin => "plugin",
+            Screen::Search => "search",
+            Screen::Options(_) => "options",
+            Screen::Bundles => "bundles",
+            Screen::Help => "help",
+            Screen::Colors => "colors",
+            Screen::Assets => "assets",
         }
     }
 }
@@ -79,7 +116,7 @@ impl Screen {
 /// comp's nav: label and the screen it opens (None: handled in top_bar)
 const NAV: [(&str, Option<Screen>); 9] = [
     ("Play", Some(Screen::Select)),
-    ("Search", None),
+    ("Search", Some(Screen::Search)),
     ("Dans", Some(Screen::Dans)),
     ("Stats", Some(Screen::Stats)),
     ("Profile", Some(Screen::Profile)),
@@ -98,6 +135,7 @@ enum Row {
 /// One dance-single chart of the current song, worked out once.
 struct ChartInfo {
     index: usize,
+    radar: select::Radar,
     key: String,
     /// seconds at 1.0x, first to last note
     length: f32,
@@ -114,16 +152,17 @@ struct Current {
     song: Song,
     /// easiest first
     charts: Vec<ChartInfo>,
+    cdtitle: Option<PathBuf>,
 }
 
+/// Dan badges by file.
+type Badges = HashMap<PathBuf, Texture2D>;
+
+/// The wheel's pictures: by song, and by section.
 #[derive(Default)]
-struct PackSearch {
-    query: String,
-    page: u32,
-    found: u64,
-    packs: Vec<PackInfo>,
-    loading: bool,
-    error: Option<String>,
+struct Banners {
+    songs: HashMap<usize, Texture2D>,
+    packs: HashMap<usize, Texture2D>,
 }
 
 struct App {
@@ -136,8 +175,24 @@ struct App {
     profiles: Vec<Profile>,
     title_sel: usize,
     // song select
-    search: String,
-    open_pack: Option<usize>,
+    search: crate::filter::Search,
+    filters: crate::filter::Filters,
+    /// tags a song needs, and ones that hide it
+    tag_need: Vec<String>,
+    tag_hide: Vec<String>,
+    /// a playlist's name and its charts: only they are listed
+    only_charts: Option<(String, HashSet<String>)>,
+    sort: Sort,
+    /// the wheel's folders, as sorted and filtered
+    sections: Vec<Section>,
+    /// the open folder's name
+    open_pack: Option<String>,
+    col: crate::collections::Collections,
+    popup: Option<Popup>,
+    /// each pack's own banner file, once looked for
+    pack_pics: HashMap<String, Option<PathBuf>>,
+    lang: lang::Lang,
+    tabs: tabs::Tabs,
     rows: Vec<Row>,
     cursor: usize,
     /// smoothed wheel position (rows), follows `cursor`
@@ -157,10 +212,18 @@ struct App {
     set_panel: crate::settings::Settings,
     scores: crate::scores::ScoreDb,
     // downloads
-    pack_query: String,
-    pack_query_at: f64,
-    packs: Arc<Mutex<PackSearch>>,
-    pack_cursor: usize,
+    packs: packs::Packs,
+    /// where the pack downloader goes back to
+    packs_from: Screen,
+    keys_from: Screen,
+    bundles: bundles::Bundles,
+    help: help::Help,
+    colors: colors::Colors,
+    assets: assets::Assets,
+    search_panel: search::SearchPanel,
+    opts: options::Options,
+    /// 'Til Death's help over song select (F12)
+    tips_open: bool,
     toasts: Vec<(String, f64, bool)>,
     /// a score clicked in the list: watch its replay next frame
     watch_req: std::cell::Cell<Option<String>>,
@@ -243,10 +306,27 @@ async fn main_loop(cfg: GameConfig) -> Result<()> {
             "skin" => Screen::SkinEditor,
             "customize" => Screen::Customize,
             "plugin" => Screen::Plugin,
+            "search" => Screen::Search,
+            "options" => Screen::Options(options::Page::from_env()),
+            "bundles" => Screen::Bundles,
+            "help" => Screen::Help,
+            "colors" => Screen::Colors,
+            "assets" => Screen::Assets,
             _ => Screen::Title,
         },
-        search: String::new(),
+        search: Default::default(),
+        filters: Default::default(),
+        tag_need: Vec::new(),
+        tag_hide: Vec::new(),
+        only_charts: None,
+        sort: Sort::Group,
+        sections: Vec::new(),
         open_pack: None,
+        col: crate::collections::Collections::load(&cfg_for_app),
+        popup: None,
+        pack_pics: HashMap::new(),
+        lang: Default::default(),
+        tabs: Default::default(),
         rows: Vec::new(),
         cursor: 0,
         wheel_pos: 0.0,
@@ -261,10 +341,16 @@ async fn main_loop(cfg: GameConfig) -> Result<()> {
         preview_for: None,
         preview_until: 0.0,
         set_panel: crate::settings::Settings::new(),
-        pack_query: String::new(),
-        pack_query_at: -1.0,
-        packs: Arc::new(Mutex::new(PackSearch::default())),
-        pack_cursor: 0,
+        packs: Default::default(),
+        packs_from: Screen::Select,
+        keys_from: Screen::Settings,
+        bundles: Default::default(),
+        help: Default::default(),
+        colors: Default::default(),
+        assets: Default::default(),
+        search_panel: Default::default(),
+        opts: Default::default(),
+        tips_open: false,
         toasts: Vec::new(),
         watch_req: Default::default(),
         chip_req: Default::default(),
@@ -290,8 +376,9 @@ async fn main_loop(cfg: GameConfig) -> Result<()> {
         customize_from: Screen::Settings,
     };
     app.set_panel.set_plugins(&app.plugins.list);
+    app.lang.update(&app.cfg);
+    app.col.check_goals(&app.scores);
     app.build_rows();
-    app.search_packs(0);
     loop {
         app.ui.begin();
         let loaded_more = app.lib.poll();
@@ -311,8 +398,8 @@ async fn main_loop(cfg: GameConfig) -> Result<()> {
         let next = match app.screen {
             Screen::Title => app.title(),
             Screen::Select => app.select().await?,
-            Screen::Downloads => app.downloads(),
-            Screen::Settings => app.settings(),
+            Screen::Downloads => app.downloads().await,
+            Screen::Settings => app.settings().await,
             Screen::Dans => app.dans_view(),
             Screen::Lookup => app.lookup_view(),
             Screen::Stats | Screen::Profile => app.comp_page(app.screen),
@@ -322,7 +409,13 @@ async fn main_loop(cfg: GameConfig) -> Result<()> {
             Screen::Discord => app.discord_screen(),
             Screen::SkinEditor => app.skin_screen(),
             Screen::Customize => app.customize().await,
-            Screen::Plugin => app.plugin_page(),
+            Screen::Plugin => app.plugin_page().await,
+            Screen::Search => app.search_screen().await,
+            Screen::Options(p) => app.options(p),
+            Screen::Bundles => app.bundles_screen(),
+            Screen::Help => app.help_screen(),
+            Screen::Colors => app.colors_screen(),
+            Screen::Assets => app.assets_screen().await,
         };
         app.discord_tick();
         app.plugins_tick();
@@ -330,16 +423,25 @@ async fn main_loop(cfg: GameConfig) -> Result<()> {
         match next {
             Some(None) => break,
             Some(Some(s)) => {
-                if s != Screen::Select {
+                if !s.has_wheel() {
                     app.stop_preview();
                 }
                 if app.screen == Screen::Import && s != Screen::Import {
                     app.import_view.leave();
                 }
+                // what was typed on the last screen isn't for this one
+                clear_input_queue();
+                if s == Screen::Downloads && app.screen != s {
+                    app.packs_from = app.screen;
+                }
+                if s == Screen::Keybinds {
+                    app.keys_from = app.screen;
+                }
                 app.screen = s;
             }
             None => {}
         }
+        crate::ui::check_shot();
         next_frame().await;
     }
     app.stop_preview();
@@ -461,6 +563,9 @@ impl App {
 
     /// comp's top bar: logo, wordmark, online status, nav tabs, profile card.
     fn top_bar(&mut self, active: Screen) -> Next {
+        if active.has_wheel() && self.ui.look.kind != Kind::Comp {
+            return self.wheel_bar(active);
+        }
         let w = self.ui.w();
         let mut next = None;
         let nav = looks::nav_box(&self.ui, NAV.len(), TOP);
@@ -473,10 +578,6 @@ impl App {
             match NAV[i].1 {
                 Some(s) => next = Some(Some(s)),
                 None if *label == "Exit" => next = Some(Some(Screen::Title)),
-                None if *label == "Search" => {
-                    next = Some(Some(Screen::Select));
-                    self.search_typing = true;
-                }
                 None => self.toast(format!("{label} isn't ported yet"), true),
             }
         }
@@ -507,13 +608,13 @@ impl App {
                 a => NAV.iter().find(|n| n.1 == Some(a)).map_or("comp", |n| n.0),
             };
             let (name, rating) = self.player();
-            looks::bar(ui, title, &looks::Player { name: &name, rating: &rating, status: &status, profile: &self.cfg.profile, avatar: avatar.as_ref() }, TOP);
+            looks::bar(ui, title, &looks::Player { name: &name, rating: &rating, status: &status, profile: &self.cfg.profile, avatar: avatar.as_ref(), online: on }, TOP);
         }
         for (i, (label, s)) in NAV.iter().enumerate() {
             let x = nav.x + i as f32 * nav_w;
             let on = match s {
-                Some(s) => *s == active && !(self.search_typing && active == Screen::Select),
-                None => *label == "Search" && self.search_typing && active == Screen::Select,
+                Some(s) => *s == active,
+                None => false,
             };
             if !comp {
                 looks::tab(ui, label, &nav, i, on);
@@ -535,6 +636,71 @@ impl App {
             self.profile_card(w - PAD - 430.0, 8.0, 430.0, 94.0, avatar.as_ref());
         }
         next
+    }
+
+    /// The other looks' own frames around the wheel: 'Til Death's header and
+    /// footer, Rebirth's player bar with its buttons.
+    fn wheel_bar(&mut self, active: Screen) -> Next {
+        let avatar = self.cfg.profile.avatar.clone().and_then(|p| self.ui.images.get(&p));
+        let (status, online) = match &self.online.state.lock().unwrap().session {
+            Some(s) => (format!("Logged in as {}", s.username), true),
+            None if self.online.cfg().enabled => ("Not logged in".to_string(), false),
+            None => ("Offline".to_string(), false),
+        };
+        let (name, rating) = self.player();
+        let at = self.current_section().map(|s| s.name.clone()).unwrap_or_default();
+        let judge = tabs::judge_name(self.cfg.prefs.timing_window_scale);
+        let head = match active {
+            Screen::Settings => "Player Options",
+            Screen::Plugin => "Plugin",
+            _ => &at,
+        };
+        let player = looks::Player { name: &name, rating: &rating, status: &status, profile: &self.cfg.profile, avatar: avatar.as_ref(), online };
+        let f = looks::Frame { section: head, player, judge: &judge, songs: self.lib.songs.len(), results: None, session: get_time() };
+        if self.ui.look.kind == Kind::TilDeath {
+            let refresh = looks::til_death_frame(&self.ui, &f);
+            // the avatar opens Asset Settings
+            let picture = self.ui.clicked(0.0, 968.0, 112.0, 112.0);
+            if refresh {
+                self.refresh_songs();
+            }
+            return if picture { self.open_assets() } else { None };
+        }
+        const SCREENS: [Option<Screen>; 6] = [Some(Screen::Search), None, Some(Screen::Downloads), None, Some(Screen::Settings), None];
+        let on = SCREENS.iter().position(|s| *s == Some(active));
+        let hit = looks::rebirth_frame(&self.ui, &f, on);
+        let shown = self.cfg.shown_steps_types();
+        let pi = self.sections.iter().position(|s| s.name == at);
+        let banner = pi.and_then(|i| self.section_banner(i));
+        if let Some(s) = pi.map(|i| &self.sections[i]) {
+            let b = self.wheel_box();
+            if looks::rebirth_header(&self.ui, &b, &s.name, s.songs.len(), self.section_average(s, &shown), banner.as_ref()) {
+                // closes the open pack, or opens the one the cursor is on
+                self.open_pack = if self.open_pack.as_deref() == Some(&at) { None } else { Some(at) };
+                self.build_rows();
+            }
+        }
+        match hit? {
+            // a button again goes back to the song
+            i if on == Some(i) => Some(Some(Screen::Select)),
+            1 => {
+                self.random_song();
+                None
+            }
+            3 => self.open_help(),
+            5 => Some(Some(Screen::Title)),
+            i if i == looks::ICONS.len() => self.open_assets(),
+            i => SCREENS[i].map(Some),
+        }
+    }
+
+    /// Read the Songs folders again.
+    fn refresh_songs(&mut self) {
+        self.lib = Library::scan(&self.cfg);
+        self.current = None;
+        self.pack_pics.clear();
+        self.build_rows();
+        self.toast("Reading the songs again", false);
     }
 
     /// The player's name and rating: the online ones while logged in.
@@ -571,120 +737,44 @@ impl App {
         ui.text_ex(&sub, x + tx, y + 0.68 * h, 16.0, DIM, Align::Left, Some(w - tx - pad), false);
     }
 
-    // ------------------------------------------------------------ title
-
-    fn title(&mut self) -> Next {
-        const ITEMS: [&str; 4] = ["Game Start", "Options", "Downloads", "Exit"];
-        let n = ITEMS.len();
-        if repeat(&self.keys(KeyCode::Up, &self.cfg.keymap.menu_up.clone())) {
-            self.title_sel = (self.title_sel + n - 1) % n;
-        }
-        if repeat(&self.keys(KeyCode::Down, &self.cfg.keymap.menu_down.clone())) {
-            self.title_sel = (self.title_sel + 1) % n;
-        }
-        let w = self.ui.w();
-        let h = self.ui.h();
-        let panel_w = (w * 0.34).max(360.0);
-        let margin = h * 0.06;
-        let logo = h * 0.13;
-        let looks::TitleBox { x: sx, y: sy, step: sep, right } = looks::title_box(&self.ui);
-        let mut ok = self.ok_pressed();
-        for i in 0..n {
-            let y = sy + i as f32 * sep;
-            if self.ui.hover(sx - 14.0, y - 17.0, right - sx + 14.0, 34.0) {
-                if (mouse_delta_position().length()) > 0.0 {
-                    self.title_sel = i;
-                }
-                if is_mouse_button_pressed(MouseButton::Left) {
-                    self.title_sel = i;
-                    ok = true;
-                }
-            }
-        }
-        let avatars: Vec<Option<Texture2D>> = self.profiles.iter().map(|p| p.avatar.clone()).collect::<Vec<_>>().iter().map(|a| a.as_ref().and_then(|p| self.ui.images.get(p))).collect();
-
-        let ui = &self.ui;
-        let version = format!("comp v{COMP_VERSION} (Rust port)  ·  based on Etterna {}", crate::online::CLIENT_VERSION);
-        if ui.look.kind != Kind::Comp {
-            looks::title(ui, self.title_sel, &ITEMS, &version);
-        } else {
-            ui.rect(0.0, 0.0, w, h, BASE);
-            // left panel
-            ui.rect(0.0, 0.0, panel_w, h, alpha(SURFACE, 0.92));
-            ui.rect(panel_w - 2.0, 0.0, 2.0, h, alpha(ui.accent, 0.85));
-            ui.image(&ui.logo, margin, margin, logo, logo, WHITE);
-            // Menu Bold zoom 1.1 / Menu Normal zoom 0.42, in Rebirth's 720 space
-            ui.text_ex("comp", margin + logo + margin * 0.4, margin + logo * 0.42, 1.1 * 48.0 * 1.5, ui::hex(0xe6e6e8), Align::Left, None, true);
-            ui.text_ex("4K stats and dans, offline", margin + logo + margin * 0.4, margin + logo * 0.78, 0.42 * 48.0 * 1.5, ui::hex(0x9a9aa2), Align::Left, Some(panel_w - logo - margin * 2.0), false);
-            ui.text_ex(
-                &version,
-                margin,
-                h - margin * 0.6 - 12.0,
-                0.36 * 48.0 * 1.5,
-                ui::hex(0x9a9aa2),
-                Align::Left,
-                Some(panel_w - margin * 2.0),
-                false,
-            );
-            // highlight + choices
-            let hy = sy + self.title_sel as f32 * sep;
-            ui.rect(sx - 14.0, hy - 17.0, panel_w - sx - margin * 0.5 + 14.0, 34.0, alpha(ui::hex(0xe6e6e8), 0.06));
-            ui.rect(sx - 14.0, hy - 17.0, 4.0, 34.0, ui.accent);
-            for (i, item) in ITEMS.iter().enumerate() {
-                let c = if i == self.title_sel { ui::hex(0xe6e6e8) } else { ui::hex(0x9a9aa2) };
-                ui.text_ex(item, sx, sy + i as f32 * sep, 0.5 * 48.0 * 1.5, c, Align::Left, None, false);
-            }
-        }
-
-        // profiles (Rebirth's profileSelect, comp colours)
-        let (lx, ly) = (1303.0f32.min(w - 555.0 - 62.0), 50.0);
-        let st = self.online.state.lock().unwrap();
-        for (i, p) in self.profiles.iter().enumerate().take(6) {
-            let y = ly + i as f32 * (109.0 + 57.0);
-            let current = p.id == self.cfg.profile.id;
-            if current {
-                ui.rect(lx - 6.0, y - 6.0, 555.0 + 12.0, 109.0 + 12.0, alpha(ui.accent, 0.25));
-            }
-            ui.rect(lx, y, 555.0, 109.0, SURFACE);
-            match &avatars[i] {
-                Some(t) => ui.image_cover(t, lx, y, 109.0, 109.0, WHITE),
-                None => ui.rect(lx, y, 109.0, 109.0, SURFACE2),
-            }
-            let online = if current { st.user.clone() } else { Fetch::Idle };
-            let (name, rating_line) = match (&online, current && st.session.is_some()) {
-                (Fetch::Done(Some(u)), true) => (format!("{} (#{})", p.display_name, u.ranks[0]), format!("Online - {:5.2}", u.ratings[0])),
-                _ => (p.display_name.clone(), format!("Offline - {:5.2}", p.player_rating.unwrap_or(0.0))),
-            };
-            let top = |yy: f32, size: f32| y + yy + size * 0.6;
-            ui.text_ex(&name, lx + 117.0, top(11.0, 27.0), 27.0, ui::hex(0xe6e6e8), Align::Left, Some(393.0 - 117.0 - 25.0), false);
-            ui.text_ex(&format!("{} plays", p.plays), lx + 118.0, top(39.0, 18.0), 18.0, ui::hex(0x9a9aa2), Align::Left, None, false);
-            ui.text_ex(&format!("{} arrows smashed", p.taps), lx + 118.0, top(62.0, 18.0), 18.0, ui::hex(0x9a9aa2), Align::Left, None, false);
-            let g = p.gameplay_seconds;
-            ui.text_ex(&format!("{:02}:{:02}:{:02} playtime", g / 3600, g / 60 % 60, g % 60), lx + 118.0, top(85.0, 18.0), 18.0, ui::hex(0x9a9aa2), Align::Left, None, false);
-            ui.text_ex("Player Ratings:", lx + 393.0, top(11.0, 27.0), 27.0, ui::hex(0xe6e6e8), Align::Left, Some(555.0 - 393.0 - 8.0), false);
-            ui.text_ex(&rating_line, lx + 393.0, top(79.0, 21.6), 21.6, ui::hex(0xe6e6e8), Align::Left, Some(555.0 - 393.0 - 8.0), false);
-        }
-        drop(st);
-        ui.text_ex(&format!("GameMode: {}", self.cfg.prefs.current_game), 1858.0f32.min(w - 62.0), h * 0.99 - 14.0, 0.35 * 48.0 * 1.5, ui::hex(0xe6e6e8), Align::Right, None, false);
-
-        if self.back_pressed() {
-            return Some(None);
-        }
-        if ok {
-            return match self.title_sel {
-                0 => Some(Some(Screen::Select)),
-                1 => Some(Some(Screen::Settings)),
-                2 => Some(Some(Screen::Downloads)),
-                _ => Some(None),
-            };
-        }
-        None
-    }
-
     // ------------------------------------------------------------ settings
 
+    /// What follows from a changed setting.
+    fn setting_changed(&mut self, key: &str) {
+        match key {
+            // a theme comes with its own colour, until the player picks one
+            "Theme" => {
+                self.cfg.set_comp(crate::look::OWN_COLORS, "true");
+                self.ui.set_theme(&self.cfg);
+                self.lang.update(&self.cfg);
+            }
+            "Language" => self.lang.update(&self.cfg),
+            "AccentColor" | "Skin" | "Font" | "ChristmasInDecember" | crate::look::OWN_COLORS => self.ui.set_theme(&self.cfg),
+            "CompOnlineEnabled" => {
+                self.online = Online::new(OnlineConfig::from_cfg(&self.cfg));
+                self.online.start();
+            }
+            "Windowed" => set_fullscreen(!self.cfg.prefs.windowed),
+            "ShowBackgrounds" | "mods" => self.preview_until = 0.0,
+            "Comp4KOnly" => {
+                // other keymodes leave (or rejoin) the wheel and chart list
+                self.current = None;
+                self.build_rows();
+            }
+            "plugins" => self.plugins.apply(&self.cfg),
+            "reset" => {
+                self.plugins.apply(&self.cfg);
+                self.ui.set_theme(&self.cfg);
+                self.lang.update(&self.cfg);
+                self.reload_profile();
+                self.toast("Port settings reset to comp's", false);
+            }
+            _ => {}
+        }
+    }
+
     /// comp's settings panel over song select (wheel left, panel right).
-    fn settings(&mut self) -> Next {
+    async fn settings(&mut self) -> Next {
         let km = self.cfg.keymap.clone();
         let up = repeat(&self.keys(KeyCode::Up, &km.menu_up));
         let down = repeat(&self.keys(KeyCode::Down, &km.menu_down));
@@ -693,39 +783,13 @@ impl App {
         let ok = self.ok_pressed();
         let back = self.back_pressed();
 
-        let banners = self.wheel_banners();
-        let badges = self.dan_badges();
-        self.draw_wheel(&banners, &badges);
+        if let Wheel::Played = self.wheel_frame(false).await {
+            return None;
+        }
+        self.draw_wheel_side();
         let out = self.set_panel.frame(&self.ui, &mut self.cfg, up, down, left, right, ok, back);
         for k in &out.changed {
-            match *k {
-                // a theme comes with its own colour, until the player picks one
-                "Theme" => {
-                    self.cfg.set_comp(crate::look::OWN_COLORS, "true");
-                    self.ui.set_theme(&self.cfg);
-                }
-                "AccentColor" | "reset" | "Skin" | "Font" | "ChristmasInDecember" | crate::look::OWN_COLORS => self.ui.set_theme(&self.cfg),
-                "CompOnlineEnabled" => {
-                    self.online = Online::new(OnlineConfig::from_cfg(&self.cfg));
-                    self.online.start();
-                }
-                "Windowed" => set_fullscreen(!self.cfg.prefs.windowed),
-                "ShowBackgrounds" | "mods" => self.preview_until = 0.0,
-                "Comp4KOnly" => {
-                    // other keymodes leave (or rejoin) the wheel and chart list
-                    self.current = None;
-                    self.build_rows();
-                }
-                _ => {}
-            }
-            if matches!(*k, "plugins" | "reset") {
-                self.plugins.apply(&self.cfg);
-            }
-            if *k == "reset" {
-                self.current = None;
-                self.build_rows();
-                self.toast("Port settings reset to comp's", false);
-            }
+            self.setting_changed(k);
         }
         let next = self.top_bar(Screen::Settings);
         if let Some(i) = out.page {
@@ -743,6 +807,14 @@ impl App {
                 return Some(Some(Screen::Select));
             }
             Some("lookup") => return Some(Some(Screen::Lookup)),
+            Some("dans") => return Some(Some(Screen::Dans)),
+            Some("stats") => return Some(Some(Screen::Stats)),
+            Some("profile-page") => return Some(Some(Screen::Profile)),
+            Some("profiles") => return Some(Some(Screen::Options(options::Page::Profiles))),
+            Some("colorconfig") => return self.open_colors(),
+            Some("assets") => return self.open_assets(),
+            Some("calibrate") => return Some(Some(Screen::Options(options::Page::Sync))),
+            Some("testinput") => return Some(Some(Screen::Options(options::Page::TestInput))),
             Some("keybinds") => return Some(Some(Screen::Keybinds)),
             Some("theme") => return Some(Some(Screen::Theme)),
             Some("import-maps") => return Some(Some(Screen::Import)),
@@ -772,199 +844,6 @@ impl App {
         next
     }
 
-    /// Banner textures for the wheel rows around the cursor.
-    fn wheel_banners(&mut self) -> std::collections::HashMap<usize, Texture2D> {
-        let first = self.cursor.saturating_sub(8);
-        let mut banners = std::collections::HashMap::new();
-        for r in self.rows.iter().skip(first).take(17) {
-            if let Row::Song(si) = r {
-                if let Some(Ok(m)) = &self.lib.songs[*si].meta {
-                    if let Some(b) = &m.banner {
-                        if let Some(t) = self.ui.images.get(b) {
-                            banners.insert(*si, t);
-                        }
-                    }
-                }
-            }
-        }
-        banners
-    }
-
-    // ------------------------------------------------------------ song select: rows
-
-    fn build_rows(&mut self) {
-        let shown = self.cfg.shown_steps_types();
-        let keep = self.rows.get(self.cursor).copied();
-        let terms: Vec<String> = self.search.to_lowercase().split_whitespace().map(str::to_string).collect();
-        let mut rows = Vec::new();
-        if terms.is_empty() {
-            for (pi, songs) in self.lib.by_pack.iter().enumerate() {
-                let vis: Vec<usize> = songs.iter().copied().filter(|&si| self.lib.visible(si, &shown)).collect();
-                if vis.is_empty() {
-                    continue;
-                }
-                rows.push(Row::Pack(pi));
-                if self.open_pack == Some(pi) {
-                    rows.extend(vis.into_iter().map(Row::Song));
-                }
-            }
-        } else {
-            for songs in &self.lib.by_pack {
-                for &si in songs {
-                    let e = &self.lib.songs[si];
-                    if self.lib.visible(si, &shown) && terms.iter().all(|t| e.hay.contains(t.as_str())) {
-                        rows.push(Row::Song(si));
-                    }
-                }
-            }
-        }
-        // a pack index can move when a download is added: match by name
-        let keep = keep.map(|k| match k {
-            Row::Pack(pi) => Row::Pack(pi),
-            r => r,
-        });
-        self.rows = rows;
-        let before = self.cursor;
-        self.cursor = keep.and_then(|k| self.rows.iter().position(|r| *r == k)).unwrap_or(self.cursor.min(self.rows.len().saturating_sub(1)));
-        if self.cursor != before {
-            self.wheel_pos = self.cursor as f32;
-        }
-        self.rows_built_at = get_time();
-    }
-
-    fn current_song_index(&self) -> Option<usize> {
-        match self.rows.get(self.cursor) {
-            Some(Row::Song(si)) => Some(*si),
-            _ => None,
-        }
-    }
-
-    /// Parse the song under the cursor once the wheel has settled.
-    fn load_current(&mut self) {
-        let shown = self.cfg.shown_steps_types();
-        let Some(si) = self.current_song_index() else {
-            self.current = None;
-            return;
-        };
-        let dir = self.lib.songs[si].dir.clone();
-        if self.current.as_ref().map(|c| c.dir == dir).unwrap_or(false) || self.load_failed.as_ref().map(|f| f.0 == dir).unwrap_or(false) {
-            return;
-        }
-        if get_time() - self.moved_at < 0.12 {
-            return;
-        }
-        match Song::load(&dir) {
-            Ok(song) => {
-                let known: Vec<(String, Vec<[f32; 8]>)> = match &self.lib.songs[si].meta {
-                    Some(Ok(m)) => m.charts.iter().filter(|c| !c.msd.is_empty()).map(|c| (c.key.clone(), c.msd.clone())).collect(),
-                    _ => Vec::new(),
-                };
-                let mut charts: Vec<ChartInfo> = Vec::new();
-                for i in (0..song.charts.len()).filter(|&i| is_shown(&shown, &song.charts[i].steps_type)) {
-                    let c = &song.charts[i];
-                    let notes = c.notes();
-                    let td = c.timing(&song);
-                    let times: Vec<f32> = notes.iter().filter(|n| n.kind.is_scored_tap()).map(|n| td.time_at_row(n.row)).collect();
-                    let first = times.first().copied().unwrap_or(0.0);
-                    let last = times.last().copied().unwrap_or(0.0);
-                    let density = crate::nps::NoteRows::new(&notes, td);
-                    let key = c.chart_key(&song);
-                    let msd = match known.iter().find(|k| k.0 == key) {
-                        Some(k) => k.1.clone(),
-                        None => self.msd_src.table(&song, c, &key),
-                    };
-                    charts.push(ChartInfo { index: i, key, length: last - first, notes: times.len(), density, msd });
-                }
-                charts.sort_by_key(|c| (shown.iter().position(|st| song.charts[c.index].steps_type.eq_ignore_ascii_case(st)).unwrap_or(9), DIFFICULTY_ORDER.iter().position(|d| *d == song.charts[c.index].difficulty).unwrap_or(9), song.charts[c.index].meter));
-                self.current = Some(Current { dir, song, charts });
-                self.load_failed = None;
-            }
-            Err(e) => {
-                self.current = None;
-                self.load_failed = Some((dir, format!("{e:#}")));
-            }
-        }
-    }
-
-    /// Index into `current.charts` matching the preferred difficulty.
-    fn chart_slot(&self) -> Option<usize> {
-        let c = self.current.as_ref()?;
-        if c.charts.is_empty() {
-            return None;
-        }
-        let want = self.diff_pref.as_deref().map(crate::chart::normalize_difficulty);
-        let rank = |d: &str| DIFFICULTY_ORDER.iter().position(|x| *x == d).unwrap_or(9) as i32;
-        Some(match want {
-            Some(w) => (0..c.charts.len()).min_by_key(|&i| (rank(&c.song.charts[c.charts[i].index].difficulty) - rank(&w)).abs()).unwrap_or(c.charts.len() - 1),
-            None => c.charts.len() - 1,
-        })
-    }
-
-    fn stop_preview(&mut self) {
-        if let Some(a) = self.audio.as_mut() {
-            a.stop();
-        }
-        self.preview_for = None;
-    }
-
-    fn update_preview(&mut self) {
-        let Some(c) = &self.current else {
-            if self.preview_for.is_some() {
-                self.stop_preview();
-            }
-            return;
-        };
-        let now = get_time();
-        let same = self.preview_for.as_ref() == Some(&c.dir);
-        if same && now < self.preview_until {
-            return;
-        }
-        if !same && now - self.moved_at < 0.35 {
-            return;
-        }
-        let Some(music) = c.song.music.clone() else { return };
-        let len = if c.song.sample_length > 0.5 { c.song.sample_length } else { 12.0 };
-        let start = c.song.sample_start.max(0.0);
-        let vol = self.cfg.prefs.menu_music_volume();
-        let rate = self.rate;
-        let dir = c.dir.clone();
-        if let Some(a) = self.audio.as_mut() {
-            match a.play(&music, rate, 0.0, start, vol) {
-                Ok(_) => {
-                    self.preview_for = Some(dir);
-                    self.preview_until = now + (len / rate) as f64;
-                }
-                Err(e) => {
-                    self.preview_for = Some(dir);
-                    self.preview_until = f64::MAX;
-                    eprintln!("preview: {e:#}");
-                }
-            }
-        }
-    }
-
-    fn set_rate(&mut self, r: f32) {
-        let r = (r * 100.0).round() / 100.0;
-        if (0.3..=3.0).contains(&r) && (r - self.rate).abs() > 1e-4 {
-            self.rate = r;
-            self.preview_until = 0.0;
-        }
-    }
-
-    // ------------------------------------------------------------ song select
-
-    /// The wheel's left edge and width. Til Death has it on the right, but
-    /// the settings panel covers that side.
-    fn wheel_box(&self) -> (f32, f32) {
-        let w = self.ui.w();
-        match self.ui.look.kind {
-            Kind::Comp => (PAD, 0.43 * w),
-            Kind::TilDeath if self.screen == Screen::Select => (0.57 * w, 0.43 * w),
-            Kind::TilDeath => (0.0, 0.43 * w),
-            Kind::Rebirth => (0.0, 0.46 * w),
-        }
-    }
-
     /// The song panel's left edge and width.
     fn panel_box(&self) -> (f32, f32) {
         let w = self.ui.w();
@@ -975,452 +854,7 @@ impl App {
         }
     }
 
-    async fn select(&mut self) -> Result<Next> {
-        let km = self.cfg.keymap.clone();
-        let ctrl = ctrl();
-        let effect_key = pressed(&km.effect_up) || pressed(&km.effect_down);
-
-        // comp's wheel keys: Left/Right songs, Up Up / Down Down difficulty.
-        // Game buttons work as menu buttons (dance: Left Down Up Right).
-        let lane = |i: usize| km.lanes.get(i).cloned().unwrap_or_default();
-        let (k_left, k_down, k_up, k_right) = ([lane(0), km.menu_left.clone()].concat(), [lane(1), km.menu_down.clone()].concat(), [lane(2), km.menu_up.clone()].concat(), [lane(3), km.menu_right.clone()].concat());
-        let bound: Vec<KeyCode> = [k_left.clone(), k_down.clone(), k_up.clone(), k_right.clone(), km.start.clone(), km.back.clone()].concat();
-        let bound_pressed = pressed(&bound);
-
-        // typing: a key that isn't a game/menu button starts a search; once
-        // typing, everything types until Enter (keeps the search) or Esc
-        let mut typed = false;
-        while let Some(ch) = get_char_pressed() {
-            if ch.is_control() || ctrl || effect_key {
-                continue;
-            }
-            if !self.search_typing && (bound_pressed || ch == ' ') {
-                continue;
-            }
-            self.search_typing = true;
-            self.search.push(ch);
-            typed = true;
-        }
-        if repeat(&[KeyCode::Backspace]) && !self.search.is_empty() {
-            self.search.pop();
-            self.search_typing = !self.search.is_empty();
-            typed = true;
-        }
-        if typed {
-            self.cursor = 0;
-            self.wheel_pos = 0.0;
-            self.build_rows();
-            self.moved_at = get_time();
-        }
-        // while typing only the arrow keys and the mouse move
-        let nav = |keys: &[KeyCode], arrow: KeyCode| if self.search_typing { repeat(&[arrow]) } else { repeat(&[keys, &[arrow]].concat()) };
-
-        let n = self.rows.len().max(1);
-        let mut moved = false;
-        let wheel_y = mouse_wheel().1;
-        let (wheel_x, wheel_w) = self.wheel_box();
-        let mx = mouse_position().0 / self.ui.s;
-        let over_wheel = mx >= wheel_x - PAD && mx < wheel_x + wheel_w + 24.0;
-        if (nav(&k_left, KeyCode::Left) && !ctrl) || (wheel_y > 0.0 && over_wheel) {
-            self.cursor = (self.cursor + n - 1) % n;
-            moved = true;
-        }
-        if (nav(&k_right, KeyCode::Right) && !ctrl) || (wheel_y < 0.0 && over_wheel) {
-            self.cursor = (self.cursor + 1) % n;
-            moved = true;
-        }
-        if repeat(&[KeyCode::PageUp]) {
-            self.cursor = self.cursor.saturating_sub(12);
-            moved = true;
-        }
-        if repeat(&[KeyCode::PageDown]) {
-            self.cursor = (self.cursor + 12).min(n - 1);
-            moved = true;
-        }
-        if is_key_pressed(KeyCode::Home) {
-            self.cursor = 0;
-            moved = true;
-        }
-        if is_key_pressed(KeyCode::End) {
-            self.cursor = n - 1;
-            moved = true;
-        }
-        // click a wheel item: select it; click the current one: open/play
-        let mut ok = if self.search_typing && (is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter)) {
-            self.search_typing = false;
-            false
-        } else {
-            self.ok_pressed()
-        };
-        let cy = TOP + (1080.0 - TOP) / 2.0 - ITEM_H;
-        if is_mouse_button_pressed(MouseButton::Left) && self.ui.hover(wheel_x, TOP, wheel_w, 1080.0 - TOP) {
-            let (_, my) = mouse_position();
-            let d = ((my / self.ui.s - cy) / ITEM_H).round() as i64;
-            let idx = self.cursor as i64 + d;
-            if d == 0 {
-                ok = true;
-            } else if idx >= 0 && (idx as usize) < self.rows.len() {
-                self.cursor = idx as usize;
-                moved = true;
-            }
-        }
-        // right click on the wheel side: pause/resume the music
-        if is_mouse_button_pressed(MouseButton::Right) && over_wheel {
-            let here = self.current.as_ref().map(|c| c.dir.clone());
-            if self.preview_until.is_infinite() && self.preview_for == here {
-                self.preview_until = 0.0; // resume (from the sample start)
-            } else if let Some(a) = self.audio.as_mut() {
-                a.stop();
-                self.preview_for = here;
-                self.preview_until = f64::INFINITY;
-            }
-        }
-        if moved {
-            self.moved_at = get_time();
-        }
-        // the wheel glides to the cursor; long jumps snap
-        let target = self.cursor as f32;
-        if (target - self.wheel_pos).abs() > 8.0 {
-            self.wheel_pos = target;
-        }
-        self.wheel_pos += (target - self.wheel_pos) * (1.0 - (-get_frame_time() * 18.0).exp());
-
-        // difficulty: Up Up / Down Down within 0.4 s, or a click on a chip
-        let mut dir = 0;
-        if !ctrl && (if self.search_typing { is_key_pressed(KeyCode::Up) } else { pressed(&k_up) || is_key_pressed(KeyCode::Up) }) {
-            dir = -1;
-        }
-        if !ctrl && (if self.search_typing { is_key_pressed(KeyCode::Down) } else { pressed(&k_down) || is_key_pressed(KeyCode::Down) }) {
-            dir = 1;
-        }
-        let mut step = 0;
-        if dir != 0 {
-            let now = get_time();
-            match self.diff_tap {
-                Some((d, t)) if d == dir && now - t < 0.4 => {
-                    step = dir;
-                    self.diff_tap = None;
-                }
-                _ => self.diff_tap = Some((dir, now)),
-            }
-        }
-        let chip = self.chip_req.take();
-        if let (Some(slot), Some(c)) = (self.chart_slot(), self.current.as_ref()) {
-            let s = match chip {
-                Some(k) => k.min(c.charts.len() - 1),
-                None => (slot as i32 + step).clamp(0, c.charts.len() as i32 - 1) as usize,
-            };
-            if s != slot {
-                self.diff_pref = Some(c.song.charts[c.charts[s].index].difficulty.clone());
-            }
-        }
-        // rate: EffectUp/Down 0.05, Ctrl+[ / Ctrl+] 0.01, clicks on it
-        if let Some(r) = self.rate_req.take() {
-            self.set_rate(r);
-        }
-        if ctrl && is_key_pressed(KeyCode::RightBracket) {
-            self.set_rate(self.rate + 0.01);
-        }
-        if ctrl && is_key_pressed(KeyCode::LeftBracket) {
-            self.set_rate(self.rate - 0.01);
-        }
-        if pressed(&km.effect_up) || ctrl && is_key_pressed(KeyCode::Up) {
-            self.set_rate(self.rate + 0.05);
-        }
-        if pressed(&km.effect_down) || ctrl && is_key_pressed(KeyCode::Down) {
-            self.set_rate(self.rate - 0.05);
-        }
-        if is_key_pressed(KeyCode::F8) {
-            self.autoplay = !self.autoplay;
-            self.toast(if self.autoplay { "Autoplay on" } else { "Autoplay off" }, false);
-        }
-        if is_key_pressed(KeyCode::F7) {
-            self.practice = !self.practice;
-            self.toast(if self.practice { "Practice mode on" } else { "Practice mode off" }, false);
-        }
-
-        if self.back_pressed() {
-            if !self.search.is_empty() {
-                self.search.clear();
-                self.search_typing = false;
-                self.build_rows();
-            } else if let Some(pi) = self.open_pack.take() {
-                self.build_rows();
-                self.cursor = self.rows.iter().position(|r| *r == Row::Pack(pi)).unwrap_or(0);
-                self.wheel_pos = self.cursor as f32;
-            } else {
-                return Ok(Some(Some(Screen::Title)));
-            }
-            self.moved_at = get_time();
-        }
-
-        self.load_current();
-        self.update_preview();
-        if let (Some(c), Some(slot)) = (&self.current, self.chart_slot()) {
-            if get_time() - self.moved_at > 0.3 {
-                self.online.request_board(&c.charts[slot].key);
-            }
-        }
-
-        if let Some(key) = self.watch_req.take() {
-            if let (Some(slot), Some(sc)) = (self.chart_slot(), self.scores.by_key(&key).cloned()) {
-                match game::Watch::load(&self.cfg, &sc) {
-                    Some(w) => {
-                        self.stop_preview();
-                        let c = self.current.as_ref().unwrap();
-                        let ci = c.charts[slot].index;
-                        let mut rate = sc.rate;
-                        self.plugins.set_chart(self.selected_facts());
-                        crate::discord::set_chart(self.selected_facts());
-                        let r = game::gameplay(&self.cfg, &c.song, ci, &mut rate, false, 0.0, &mut self.ui, &mut self.scores, &mut self.plugins, Some(w), false, None).await;
-                        clear_input_queue();
-                        if let Err(e) = r {
-                            self.toast(format!("replay: {e:#}"), true);
-                        }
-                        self.moved_at = get_time();
-                        self.preview_until = 0.0;
-                        return Ok(None);
-                    }
-                    None => self.toast("No replay saved for this score", true),
-                }
-            }
-        }
-
-        if ok {
-            match self.rows.get(self.cursor).copied() {
-                Some(Row::Pack(pi)) => {
-                    self.open_pack = if self.open_pack == Some(pi) { None } else { Some(pi) };
-                    self.build_rows();
-                    self.cursor = self.rows.iter().position(|r| *r == Row::Pack(pi)).unwrap_or(0);
-                    self.wheel_pos = self.cursor as f32;
-                    self.moved_at = get_time();
-                }
-                Some(Row::Song(_)) => {
-                    if let Some(slot) = self.chart_slot() {
-                        self.stop_preview();
-                        let c = self.current.as_ref().unwrap();
-                        let ci = c.charts[slot].index;
-                        let mut rate = self.rate;
-                        self.plugins.set_chart(self.selected_facts());
-                        crate::discord::set_chart(self.selected_facts());
-                        let r = game::gameplay(&self.cfg, &c.song, ci, &mut rate, self.autoplay, 0.0, &mut self.ui, &mut self.scores, &mut self.plugins, None, self.practice, None).await;
-                        // keys pressed in gameplay must not type into the search
-                        clear_input_queue();
-                        self.rate = rate;
-                        if let Err(e) = r {
-                            self.toast(format!("gameplay: {e:#}"), true);
-                        }
-                        self.moved_at = get_time();
-                        self.preview_until = 0.0;
-                        return Ok(None);
-                    }
-                }
-                None => {}
-            }
-        }
-
-        // textures the frame needs (decoded off-thread)
-        let bg = self.current.as_ref().and_then(|c| c.song.background.clone()).and_then(|p| self.ui.images.get(&p));
-        let banner = self.current.as_ref().and_then(|c| c.song.banner.clone().or(c.song.background.clone())).and_then(|p| self.ui.images.get(&p));
-        let banners = self.wheel_banners();
-        let badges = self.dan_badges();
-
-        if let Some(t) = &bg {
-            self.ui.image_cover(t, 0.0, 0.0, self.ui.w(), 1080.0, alpha(WHITE, self.ui.look.background));
-        }
-        self.draw_wheel(&banners, &badges);
-        self.draw_song_panel(banner.as_ref(), &badges);
-        let next = self.top_bar(Screen::Select);
-        if !self.search.is_empty() {
-            let ui = &self.ui;
-            let (x, w) = self.wheel_box();
-            ui.rect(x, TOP + 12.0, w, 40.0, alpha(SURFACE2, 0.97));
-            ui.rect(x, TOP + 12.0, 4.0, 40.0, ui.accent);
-            ui.text_ex(&format!("search  ·  {}{}", self.search, if self.search_typing { "_" } else { "" }), x + 18.0, TOP + 32.0, 16.0, TEXT, Align::Left, Some(w - 140.0), false);
-            ui.text_ex(&format!("{} songs", self.rows.len()), x + w - 14.0, TOP + 32.0, 13.0, DIM, Align::Right, None, false);
-        }
-        Ok(next)
-    }
-
-    fn pref_chart<'a>(&self, m: &'a crate::library::SongMeta) -> Option<&'a crate::library::ChartMeta> {
-        let shown = self.cfg.shown_steps_types();
-        let rank = |d: &str| DIFFICULTY_ORDER.iter().position(|x| *x == d).unwrap_or(9) as i32;
-        let want = self.diff_pref.as_deref().map(|d| rank(&crate::chart::normalize_difficulty(d))).unwrap_or(9);
-        m.charts.iter().filter(|c| is_shown(&shown, &c.steps_type)).min_by_key(|c| (rank(&c.difficulty) - want).abs())
-    }
-
-    /// The best grade on any of the song's shown charts (Song::GetHighestGrade).
-    fn song_grade(&self, m: &crate::library::SongMeta) -> Option<&'static str> {
-        let shown = self.cfg.shown_steps_types();
-        let best = m.charts.iter().filter(|c| is_shown(&shown, &c.steps_type)).filter_map(|c| self.scores.best(&c.key)).map(|b| b.wife_j4).fold(None, |a: Option<f32>, w| Some(a.map_or(w, |a| a.max(w))))?;
-        Some(crate::judge::grade(best, self.cfg.prefs.use_mid_grades).1)
-    }
-
-    /// Dan badge textures the frame needs: the wheel's charts and the panel's.
-    fn dan_badges(&mut self) -> std::collections::HashMap<PathBuf, Texture2D> {
-        let mut want: Vec<PathBuf> = Vec::new();
-        let base = self.wheel_pos.round() as i64;
-        for d in -8i64..=8 {
-            let idx = base + d;
-            if let Some(Row::Song(si)) = (idx >= 0).then(|| self.rows.get(idx as usize)).flatten() {
-                let e = &self.lib.songs[*si];
-                if let Some(Ok(m)) = &e.meta {
-                    // D.chartDan: worked out in the background when missing
-                    if let Some(cd) = self.pref_chart(m).and_then(|c| self.dans.want(&c.key, self.rate, &e.dir)) {
-                        want.push(self.dans.badge(&cd));
-                    }
-                }
-            }
-        }
-        if let (Some(c), Some(slot)) = (&self.current, self.chart_slot()) {
-            for (k, ch) in c.charts.iter().enumerate() {
-                let cd = self.dans.want(&ch.key, self.rate, &c.dir);
-                if let Some(cd) = cd.filter(|_| k == slot) {
-                    want.push(self.dans.badge(&cd));
-                }
-            }
-        }
-        want.into_iter().filter_map(|p| self.ui.images.get(&p).map(|t| (p, t))).collect()
-    }
-
-    /// WHEELDATA:GetFolderAverageDifficulty: the songs' hardest MSD, averaged.
-    fn pack_average(&self, pi: usize, shown: &[&str]) -> Option<f32> {
-        let mut sum = (0.0f32, 0u32);
-        for &si in &self.lib.by_pack[pi] {
-            if let Some(Ok(m)) = &self.lib.songs[si].meta {
-                let top = m.charts.iter().filter(|c| is_shown(shown, &c.steps_type)).map(|c| c.msd_at(1.0, 0)).fold(0.0f32, f32::max);
-                if top > 0.0 {
-                    sum = (sum.0 + top, sum.1 + 1);
-                }
-            }
-        }
-        (sum.1 > 0).then(|| sum.0 / sum.1 as f32)
-    }
-
-    /// A wheel row for the looks that draw their own.
-    fn row_item<'a>(&'a self, row: Row, current: bool, banners: &'a std::collections::HashMap<usize, Texture2D>, badges: &'a std::collections::HashMap<PathBuf, Texture2D>, shown: &[&str]) -> looks::Item<'a> {
-        let mut it = looks::Item { current, ..Default::default() };
-        match row {
-            Row::Pack(pi) => {
-                let count = self.lib.by_pack[pi].iter().filter(|&&si| self.lib.visible(si, shown)).count();
-                it.title = &self.lib.packs[pi];
-                it.sub = format!("{count} Songs");
-                it.msd = self.pack_average(pi, shown);
-                it.pack = true;
-            }
-            Row::Song(si) => {
-                let e = &self.lib.songs[si];
-                it.title = e.title();
-                it.sub = e.artist().to_string();
-                it.banner = banners.get(&si);
-                let Some(Ok(m)) = &e.meta else { return it };
-                let Some(c) = self.pref_chart(m) else { return it };
-                let dan = self.dans.chart(&c.key, self.rate);
-                it.badge = dan.as_ref().and_then(|cd| badges.get(&self.dans.badge(cd)));
-                it.chart = Some(match &dan {
-                    Some(cd) => (crate::dans::name(cd), TEXT),
-                    None => (diff_short(&c.difficulty).to_string(), diff_color(&c.difficulty)),
-                });
-                it.msd = (!c.msd.is_empty()).then(|| c.msd_at(self.rate, 0));
-                it.grade = self.song_grade(m);
-            }
-        }
-        it
-    }
-
-    fn draw_wheel(&self, banners: &std::collections::HashMap<usize, Texture2D>, badges: &std::collections::HashMap<PathBuf, Texture2D>) {
-        let shown = self.cfg.shown_steps_types();
-        let ui = &self.ui;
-        let (left, wheel_w) = self.wheel_box();
-        let cx = left + wheel_w / 2.0;
-        let own_rows = ui.look.kind != Kind::Comp;
-        if own_rows {
-            looks::wheel_back(ui, left, wheel_w, TOP);
-        }
-        let cy = TOP + (1080.0 - TOP) / 2.0 - ITEM_H;
-        let base = self.wheel_pos.round() as i64;
-        for d in -8i64..=8 {
-            let idx = base + d;
-            if idx < 0 || idx as usize >= self.rows.len() {
-                continue;
-            }
-            let off = idx as f32 - self.wheel_pos;
-            let y = cy + off * ITEM_H;
-            if y < TOP - ITEM_H || y > 1080.0 + ITEM_H {
-                continue;
-            }
-            let a = (1.0 - (off.abs() - 4.0).max(0.0) * 0.35).max(0.0);
-            if a <= 0.0 {
-                continue;
-            }
-            let current = idx as usize == self.cursor;
-            match self.rows[idx as usize] {
-                row if own_rows => {
-                    let item = self.row_item(row, current, banners, badges, &shown);
-                    looks::row(ui, &item, looks::RowBox { x: left, w: wheel_w, y, h: ITEM_H, a });
-                }
-                Row::Pack(pi) => {
-                    ui.rect(left, y - 39.0, wheel_w, 78.0, if current { alpha(ui.accent, 0.16 * a) } else { alpha(SURFACE2, 0.95 * a) });
-                    ui.rect(left, y - 39.0, 4.0, 78.0, alpha(if current { ui.accent } else { FAINT }, a));
-                    let count = self.lib.by_pack[pi].iter().filter(|&&si| self.lib.visible(si, &shown)).count();
-                    ui.text_ex(&self.lib.packs[pi], cx - 384.8 * wheel_w / 825.6, y - 12.0, 21.0, alpha(TEXT, a), Align::Left, Some(wheel_w * 0.7), false);
-                    ui.text_ex(&format!("{count} songs"), cx - 384.8 * wheel_w / 825.6, y + 18.0, 15.0, alpha(DIM, a), Align::Left, None, false);
-                    if let Some(avg) = self.pack_average(pi, &shown).filter(|_| self.open_pack != Some(pi)) {
-                        ui.text_ex(&format!("{avg:.1} avg"), left + wheel_w - 18.0, y, 18.0, alpha(ui.accent, a), Align::Right, None, false);
-                    }
-                    if self.open_pack == Some(pi) {
-                        ui.text_ex("open", left + wheel_w - 18.0, y, 18.0, alpha(ui.accent, a), Align::Right, None, false);
-                    }
-                }
-                Row::Song(si) => {
-                    let e = &self.lib.songs[si];
-                    let meta = match &e.meta {
-                        Some(Ok(m)) => Some(m),
-                        _ => None,
-                    };
-                    let chart = meta.and_then(|m| self.pref_chart(m));
-                    ui.rect(left, y - 39.0, wheel_w, 78.0, if current { alpha(ui.accent, 0.14 * a) } else { alpha(SURFACE, 0.92 * a) });
-                    let stripe = if current { ui.accent } else { chart.map(|c| diff_color(&c.difficulty)).unwrap_or(FAINT) };
-                    ui.rect(left, y - 39.0, 4.0, 78.0, alpha(stripe, a));
-                    let bx = left + 14.0;
-                    match banners.get(&si) {
-                        Some(t) => ui.image_cover(t, bx, y - 22.0, 140.0, 44.0, alpha(WHITE, a)),
-                        None => ui.rect(bx, y - 22.0, 140.0, 44.0, alpha(SURFACE2, a)),
-                    }
-                    let tx = left + 170.0;
-                    let right_col = left + wheel_w - 110.0;
-                    let tmax = (wheel_w * 0.5).min(left + wheel_w - 186.0 - tx);
-                    ui.text_ex(e.title(), tx, y - 13.0, 19.0, alpha(TEXT, a), Align::Left, Some(tmax), false);
-                    ui.text_ex(e.artist(), tx, y + 15.0, 14.0, alpha(DIM, a), Align::Left, Some(tmax), false);
-                    if let (Some(c), Some(m)) = (chart, meta) {
-                        // dan badge and name, MSD under it, grade on the right
-                        let dan = self.dans.chart(&c.key, self.rate);
-                        if let Some(t) = dan.as_ref().and_then(|cd| badges.get(&self.dans.badge(cd))) {
-                            let bh = ITEM_H * 0.5;
-                            let bw = bh * t.width() / t.height().max(1.0);
-                            ui.image(t, left + wheel_w - 150.0 - bw / 2.0, y - bh / 2.0, bw, bh, alpha(WHITE, a));
-                        }
-                        let dan_name = match &dan {
-                            Some(cd) => crate::dans::name(cd),
-                            None => diff_short(&c.difficulty).to_string(),
-                        };
-                        ui.text_ex(&dan_name, right_col, y - 12.0, 17.0, alpha(if dan.is_some() { TEXT } else { diff_color(&c.difficulty) }, a), Align::Left, None, false);
-                        let msd = if c.msd.is_empty() { "…".to_string() } else { format!("{:.2}", c.msd_at(self.rate, 0)) };
-                        ui.text_ex(&msd, right_col, y + 14.0, 15.0, alpha(DIM, a), Align::Left, None, false);
-                        if let Some(g) = self.song_grade(m) {
-                            ui.text_ex(g, left + wheel_w - 18.0, y, 17.0, alpha(TEXT, a), Align::Right, None, false);
-                        }
-                    }
-                }
-            }
-        }
-        if self.rows.is_empty() {
-            ui.text_ex(if self.lib.loading() { "loading songs…" } else { "no songs match" }, left + 24.0, cy, 19.0, DIM, Align::Left, None, false);
-        }
-    }
-
-    fn draw_song_panel(&self, banner: Option<&Texture2D>, badges: &std::collections::HashMap<PathBuf, Texture2D>) {
-        let shown = self.cfg.shown_steps_types();
+    fn draw_song_panel(&self, banner: Option<&Texture2D>, badges: &Badges) {
         let ui = &self.ui;
         let (px, pw) = self.panel_box();
         let py = TOP + PAD;
@@ -1444,12 +878,11 @@ impl App {
         let c = match (&self.current, self.rows.get(self.cursor)) {
             (Some(c), Some(Row::Song(_))) => c,
             (_, Some(Row::Pack(pi))) => {
-                ui.large(&self.lib.packs[*pi], x, py + 36.0, 28.0, TEXT, Align::Left, Some(inner));
-                let songs = &self.lib.by_pack[*pi];
-                let vis = songs.iter().filter(|&&si| self.lib.visible(si, &shown)).count();
-                ui.text_ex(&format!("{vis} songs"), x, py + 84.0, 16.0, DIM, Align::Left, None, false);
+                let section = &self.sections[*pi];
+                ui.large(&section.name, x, py + 36.0, 28.0, TEXT, Align::Left, Some(inner));
+                ui.text_ex(&format!("{} songs", section.songs.len()), x, py + 84.0, 16.0, DIM, Align::Left, None, false);
                 // the first few songs as a peek
-                for (k, &si) in songs.iter().filter(|&&si| self.lib.visible(si, &shown)).take(20).enumerate() {
+                for (k, &si) in section.songs.iter().take(20).enumerate() {
                     let e = &self.lib.songs[si];
                     ui.text_ex(e.title(), x, py + 130.0 + k as f32 * 34.0, 15.0, TEXT, Align::Left, Some(inner * 0.6), false);
                     ui.text_ex(e.artist(), x + inner, py + 130.0 + k as f32 * 34.0, 14.0, DIM, Align::Right, Some(inner * 0.35), false);
@@ -1680,16 +1113,13 @@ impl App {
     // ------------------------------------------------------------ dans, lookup
 
     fn keybinds_view(&mut self) -> Next {
-        let out = self.keybinds.frame(&self.ui, &mut self.cfg, TOP);
-        let next = self.top_bar(Screen::Settings);
-        match out {
-            crate::keybinds::Out::Back => Some(Some(Screen::Settings)),
-            crate::keybinds::Out::Toast(m, bad) => {
-                self.toast(m, bad);
-                next
-            }
-            crate::keybinds::Out::Stay => next,
+        self.backdrop();
+        match self.keybinds.frame(&self.ui, &mut self.cfg) {
+            crate::keybinds::Out::Back => return Some(Some(self.keys_from)),
+            crate::keybinds::Out::Toast(m, bad) => self.toast(m, bad),
+            crate::keybinds::Out::Stay => {}
         }
+        None
     }
 
     fn theme_screen(&mut self) -> Next {
@@ -1803,7 +1233,7 @@ impl App {
     }
 
     /// A plugin's own page, beside the wheel like the settings.
-    fn plugin_page(&mut self) -> Next {
+    async fn plugin_page(&mut self) -> Next {
         use plugins::Val;
         if !self.plugins.list.get(self.page).is_some_and(|p| p.page.is_some() && p.running()) {
             return Some(Some(Screen::Settings));
@@ -1831,9 +1261,10 @@ impl App {
             ("wheel", mouse_wheel().1.into()),
         ];
         let back = self.back_pressed();
-        let banners = self.wheel_banners();
-        let badges = self.dan_badges();
-        self.draw_wheel(&banners, &badges);
+        if let Wheel::Played = self.wheel_frame(false).await {
+            return None;
+        }
+        self.draw_wheel_side();
         let facts = vec![("w", self.ui.w().into()), ("h", 1080.0f32.into()), ("top", TOP.into()), ("time", Val::Num(get_time())), ("keys", keys.into()), ("mouse", mouse.into())];
         let goes = self.plugins.page(self.page, facts, &mut self.ui);
         let next = self.top_bar(Screen::Settings);
@@ -2002,231 +1433,20 @@ impl App {
     fn jump_to(&mut self, si: usize, difficulty: &str, rate: Option<f32>) {
         self.search.clear();
         self.search_typing = false;
-        self.open_pack = self.lib.by_pack.iter().position(|songs| songs.contains(&si));
         self.build_rows();
-        if let Some(i) = self.rows.iter().position(|r| *r == Row::Song(si)) {
-            self.cursor = i;
-            self.wheel_pos = i as f32;
+        // filtered or sorted away: list everything again
+        if !self.show_song(si) {
+            self.filters = Default::default();
+            self.tag_need.clear();
+            self.tag_hide.clear();
+            self.only_charts = None;
+            self.set_sort(Sort::Group);
+            self.show_song(si);
         }
         self.diff_pref = Some(difficulty.to_string());
         if let Some(r) = rate {
             self.set_rate(r);
         }
         self.moved_at = get_time();
-    }
-
-    // ------------------------------------------------------------ downloads
-
-    /// Search EtternaOnline's packs on a thread (page 0 replaces, later pages append).
-    fn search_packs(&mut self, page: u32) {
-        let q = self.pack_query.clone();
-        {
-            let mut ps = self.packs.lock().unwrap();
-            if ps.loading && ps.query == q && ps.page == page {
-                return;
-            }
-            ps.loading = true;
-            ps.query = q.clone();
-            ps.page = page;
-            ps.error = None;
-        }
-        let prefs = self.dl.prefs().clone();
-        let out = self.packs.clone();
-        std::thread::spawn(move || {
-            let r = downloads::search(&prefs, &q, page, 40);
-            let mut ps = out.lock().unwrap();
-            if ps.query != q || ps.page != page {
-                return; // a newer search took over
-            }
-            ps.loading = false;
-            match r {
-                Ok((found, packs)) => {
-                    ps.found = found;
-                    if page == 0 {
-                        ps.packs = packs;
-                    } else {
-                        ps.packs.extend(packs);
-                    }
-                }
-                Err(e) => ps.error = Some(format!("{e:#}")),
-            }
-        });
-    }
-
-    fn downloads(&mut self) -> Next {
-        // typing searches after a short pause
-        let mut typed = false;
-        while let Some(ch) = get_char_pressed() {
-            if !ch.is_control() && !ctrl() {
-                self.pack_query.push(ch);
-                typed = true;
-            }
-        }
-        if repeat(&[KeyCode::Backspace]) && !self.pack_query.is_empty() {
-            self.pack_query.pop();
-            typed = true;
-        }
-        if typed {
-            self.pack_query_at = get_time();
-            self.pack_cursor = 0;
-        }
-        if self.pack_query_at > 0.0 && get_time() - self.pack_query_at > 0.35 {
-            self.pack_query_at = -1.0;
-            self.search_packs(0);
-        }
-        let (count, found, loading, page) = {
-            let ps = self.packs.lock().unwrap();
-            (ps.packs.len(), ps.found, ps.loading, ps.page)
-        };
-        let n = count.max(1);
-        let wy = mouse_wheel().1;
-        if repeat(&[KeyCode::Up]) || wy > 0.0 {
-            self.pack_cursor = self.pack_cursor.saturating_sub(1);
-        }
-        if repeat(&[KeyCode::Down]) || wy < 0.0 {
-            self.pack_cursor = (self.pack_cursor + 1).min(n - 1);
-        }
-        if repeat(&[KeyCode::PageUp]) {
-            self.pack_cursor = self.pack_cursor.saturating_sub(10);
-        }
-        if repeat(&[KeyCode::PageDown]) {
-            self.pack_cursor = (self.pack_cursor + 10).min(n - 1);
-        }
-        // near the end: fetch the next page
-        if count > 0 && self.pack_cursor + 6 >= count && (count as u64) < found && !loading {
-            self.search_packs(page + 1);
-        }
-        let list_w = 0.43 * self.ui.w();
-        let list_top = TOP + PAD + 64.0;
-        let rh = 84.0;
-        let first = self.pack_cursor.saturating_sub(4);
-        let mut ok = self.ok_pressed();
-        if is_mouse_button_pressed(MouseButton::Left) && self.ui.hover(PAD, list_top, list_w, 1080.0 - list_top) {
-            let (_, my) = mouse_position();
-            let k = ((my / self.ui.s - list_top) / rh) as usize + first;
-            if k < count {
-                if k == self.pack_cursor {
-                    ok = true;
-                }
-                self.pack_cursor = k;
-            }
-        }
-        if ok {
-            let pack = self.packs.lock().unwrap().packs.get(self.pack_cursor).cloned();
-            if let Some(p) = pack {
-                match self.dl.enqueue(p.clone()) {
-                    Ok(_) => self.toast(format!("Downloading {}", p.name), false),
-                    Err(e) => self.toast(format!("{e:#}"), true),
-                }
-            }
-        }
-        if is_key_pressed(KeyCode::Delete) {
-            // cancel the selected job, or the newest running one
-            if let Some(j) = self.dl.jobs().into_iter().rev().find(|j| matches!(j.state(), JobState::Queued | JobState::Downloading)) {
-                j.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-                self.toast(format!("Cancelled {}", j.pack.name), false);
-            }
-        }
-        if self.back_pressed() {
-            if !self.pack_query.is_empty() {
-                self.pack_query.clear();
-                self.search_packs(0);
-                self.pack_cursor = 0;
-            } else {
-                return Some(Some(Screen::Select));
-            }
-        }
-
-        let dest = self.dl.prefs().dest.clone();
-        let ui = &self.ui;
-        let w = ui.w();
-        // search field
-        ui.rect(PAD, TOP + PAD, list_w, 50.0, SURFACE2);
-        ui.rect(PAD, TOP + PAD, 4.0, 50.0, ui.accent);
-        if self.pack_query.is_empty() {
-            ui.text_ex("type to search EtternaOnline packs  ·  most played first", PAD + 18.0, TOP + PAD + 25.0, 16.0, DIM, Align::Left, Some(list_w - 150.0), false);
-        } else {
-            ui.text_ex(&format!("{}_", self.pack_query), PAD + 18.0, TOP + PAD + 25.0, 17.0, TEXT, Align::Left, Some(list_w - 150.0), false);
-        }
-        ui.text_ex(&if loading { "searching…".to_string() } else { format!("{found} packs") }, PAD + list_w - 14.0, TOP + PAD + 25.0, 13.0, DIM, Align::Right, None, false);
-        let ps = self.packs.lock().unwrap();
-        if let Some(e) = &ps.error {
-            ui.text_ex(e, PAD + 18.0, list_top + 30.0, 15.0, BAD, Align::Left, Some(list_w - 36.0), false);
-        }
-        let visible = ((1080.0 - list_top - PAD) / rh) as usize;
-        for (k, p) in ps.packs.iter().enumerate().skip(first).take(visible) {
-            let y = list_top + (k - first) as f32 * rh;
-            let cur = k == self.pack_cursor;
-            let installed = downloads::installed_dir(&dest, &p.name).is_some() || self.lib.packs.iter().any(|x| x.eq_ignore_ascii_case(&p.name));
-            ui.rect(PAD, y, list_w, rh - 6.0, if cur { alpha(ui.accent, 0.14) } else { alpha(SURFACE, 0.92) });
-            ui.rect(PAD, y, 4.0, rh - 6.0, if cur { ui.accent } else if installed { GOOD } else { FAINT });
-            let tx = PAD + 24.0;
-            ui.text_ex(&p.name, tx, y + 26.0, 19.0, TEXT, Align::Left, Some(list_w - 200.0), false);
-            let tags = if p.tags.is_empty() { String::new() } else { format!("  ·  {}", p.tags.join(", ")) };
-            ui.text_ex(&format!("{} songs  ·  {}{tags}", p.songs, p.size_text), tx, y + 54.0, 14.0, DIM, Align::Left, Some(list_w - 200.0), false);
-            ui.text_ex(&format!("{:.2}", p.overall), PAD + list_w - 16.0, y + 26.0, 17.0, ui.accent, Align::Right, None, false);
-            if installed {
-                ui.text_ex("installed", PAD + list_w - 16.0, y + 54.0, 14.0, GOOD, Align::Right, None, false);
-            } else {
-                ui.text_ex(&format!("{} plays", p.plays), PAD + list_w - 16.0, y + 54.0, 14.0, DIM, Align::Right, None, false);
-            }
-        }
-
-        // right panel: the selected pack and the queue
-        let px = PAD + list_w + 24.0;
-        let pw = w - px - PAD;
-        let py = TOP + PAD;
-        let ph = 1080.0 - TOP - 2.0 * PAD;
-        let inner = pw - 48.0;
-        let x = px + 24.0;
-        ui.rect(px, py, pw, ph, alpha(SURFACE, 0.94));
-        ui.rect(px, py, 48.0, 3.0, ui.accent);
-        if let Some(p) = ps.packs.get(self.pack_cursor) {
-            ui.large(&p.name, x, py + 40.0, 28.0, TEXT, Align::Left, Some(inner));
-            ui.text_ex(&if p.tags.is_empty() { "no tags".to_string() } else { p.tags.join("  ·  ") }, x, py + 88.0, 16.0, DIM, Align::Left, Some(inner), false);
-            let by = py + 136.0;
-            let cols = [(x, "avg msd", format!("{:.2}", p.overall)), (x + inner * 0.33, "songs", p.songs.to_string()), (x + inner * 0.62, "size", p.size_text.clone())];
-            for (cx, label, val) in cols {
-                ui.text_ex(&spaced(label), cx, by, 12.0, DIM, Align::Left, None, false);
-                ui.large(&val, cx, by + 42.0, 34.0, TEXT, Align::Left, Some(inner * 0.3));
-            }
-            ui.rect(x, by + 92.0, inner, 1.0, LINE);
-            let installed = downloads::installed_dir(&dest, &p.name).is_some();
-            let line = if installed { "Already installed.".to_string() } else { format!("Enter to download  ·  {} plays on EtternaOnline", p.plays) };
-            ui.text_ex(&line, x, by + 116.0, 15.0, if installed { GOOD } else { TEXT }, Align::Left, Some(inner), false);
-        } else if !loading && ps.error.is_none() {
-            ui.large("No packs found", x, py + 40.0, 28.0, DIM, Align::Left, None);
-        }
-        drop(ps);
-
-        let qy = py + 300.0;
-        ui.text_ex(&spaced("downloads"), x, qy, 12.0, DIM, Align::Left, None, false);
-        let jobs = self.dl.jobs();
-        if jobs.is_empty() {
-            ui.text_ex("Nothing downloading.", x, qy + 34.0, 15.0, DIM, Align::Left, None, false);
-        }
-        for (k, j) in jobs.iter().rev().take(9).enumerate() {
-            let y = qy + 30.0 + k as f32 * 62.0;
-            let st = j.state();
-            let (status, col) = match &st {
-                JobState::Queued => ("queued".to_string(), DIM),
-                JobState::Downloading => (format!("{:.0}%  ·  {:.1} MB/s", j.progress() * 100.0, j.speed() / 1e6), TEXT),
-                JobState::Extracting => ("unzipping…".to_string(), TEXT),
-                JobState::Done { files, .. } => (format!("installed  ·  {files} files"), GOOD),
-                JobState::Failed(e) => (e.clone(), BAD),
-                JobState::Cancelled => ("cancelled".to_string(), DIM),
-            };
-            ui.text_ex(&j.pack.name, x, y + 10.0, 16.0, TEXT, Align::Left, Some(inner * 0.55), false);
-            ui.text_ex(&status, x + inner, y + 10.0, 14.0, col, Align::Right, Some(inner * 0.42), false);
-            ui.rect(x, y + 28.0, inner, 6.0, SURFACE2);
-            let frac = match st {
-                JobState::Extracting | JobState::Done { .. } => 1.0,
-                _ => j.progress(),
-            };
-            ui.rect(x, y + 28.0, inner * frac, 6.0, if matches!(st, JobState::Failed(_)) { BAD } else { ui.accent });
-        }
-        ui.text_ex(&format!("Packs install to {}", dest.display()), x, py + 860.0, 13.0, FAINT, Align::Left, Some(inner), false);
-        ui.text_ex("Enter download   ·   Del cancel   ·   type to search   ·   Esc back", x, py + 892.0, 13.0, FAINT, Align::Left, Some(inner), false);
-        self.top_bar(Screen::Downloads)
     }
 }

@@ -90,15 +90,9 @@ impl GameConfig {
         let base_keymap = if keymap_path.exists() { ini::Ini::load(&keymap_path)? } else { ini::Ini::default() };
         let keymap = Keymap::from_ini(&base_keymap, &game);
         let profile = Profile::load(&save_dir, &prefs.default_profile_p1, &game);
-        let mut noteskins = list_dirs(&game_dir.join("NoteSkins").join(&game));
-        // comp skins (the skin editor's) first, comp's own made if missing
         crate::osk::import_installed(&game_dir, &save_dir);
         crate::osk::ensure_builtin();
-        for (i, n) in crate::osk::installed().into_iter().enumerate() {
-            if !noteskins.iter().any(|x| x.eq_ignore_ascii_case(&n)) {
-                noteskins.insert(i.min(noteskins.len()), n);
-            }
-        }
+        let noteskins = noteskins_for(&game_dir, &game);
         let theme_root = read_lua_table(save_dir.join("comp_settings").join("themeConfig.lua"));
         let comp_root = read_lua_table(save_dir.join("comp_settings").join("compConfig.lua"));
         let base_profile_name = profile.display_name.clone();
@@ -118,7 +112,53 @@ impl GameConfig {
             base_profile_name,
         };
         cfg.rebuild();
+        // the port may have picked another profile or game than comp's Save
+        if cfg.prefs.default_profile_p1 != cfg.base_prefs.default_profile_p1 || cfg.prefs.current_game != game {
+            cfg.reload();
+        }
         Ok(cfg)
+    }
+
+    /// Read the profile and noteskins of the chosen profile and game again.
+    fn reload(&mut self) {
+        let game = self.prefs.current_game.clone();
+        self.profile = Profile::load(&self.save_dir, &self.prefs.default_profile_p1, &game);
+        self.base_profile_name = self.profile.display_name.clone();
+        self.noteskins = noteskins_for(&self.game_dir, &game);
+        self.rebuild();
+    }
+
+    /// Play as another of comp's profiles.
+    pub fn set_profile(&mut self, id: &str) {
+        self.set_pref("DefaultLocalProfileIDP1", id);
+        self.reload();
+    }
+
+    pub fn set_game(&mut self, game: &str) {
+        self.set_pref("CurrentGame", game);
+        self.reload();
+    }
+
+    /// The profile's "avatar", "judgment" or "toasty" as a path under the
+    /// install: the port's pick, else assetsConfig.lua's.
+    pub fn asset(&self, kind: &str) -> Option<PathBuf> {
+        if let Some(rel) = self.overrides.comp.get(&self.asset_key(kind)) {
+            let p = self.game_dir.join(rel);
+            if p.exists() {
+                return Some(p);
+            }
+        }
+        profile::configured_asset(&self.save_dir, &self.profile.guid, kind)
+    }
+
+    pub fn set_asset(&mut self, kind: &str, path: &Path) {
+        let rel = path.strip_prefix(&self.game_dir).unwrap_or(path).to_string_lossy().into_owned();
+        let key = self.asset_key(kind);
+        self.set_comp(&key, rel);
+    }
+
+    fn asset_key(&self, kind: &str) -> String {
+        format!("Asset.{kind}.{}", self.profile.id)
     }
 
     /// Re-apply the port's settings over what the install holds.
@@ -137,6 +177,7 @@ impl GameConfig {
         self.modifiers = Modifiers::parse(&modstr, &self.noteskins);
         self.profile.display_name = self.overrides.comp.get(&format!("ProfileName.{}", self.profile.id)).cloned().unwrap_or_else(|| self.base_profile_name.clone());
         self.keymap = Keymap::from_ini(&self.keymap_ini(), &self.prefs.current_game);
+        self.profile.avatar = self.asset("avatar");
     }
 
     /// Keymaps.ini with the port's key changes on top.
@@ -353,6 +394,17 @@ pub fn read_text(path: impl AsRef<std::path::Path>) -> std::io::Result<String> {
         Ok(s) => s,
         Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
     })
+}
+
+/// A game's noteskins, comp skins (the skin editor's) first.
+fn noteskins_for(game_dir: &Path, game: &str) -> Vec<String> {
+    let mut v = list_dirs(&game_dir.join("NoteSkins").join(game));
+    for (i, n) in crate::osk::installed().into_iter().enumerate() {
+        if !v.iter().any(|x| x.eq_ignore_ascii_case(&n)) {
+            v.insert(i.min(v.len()), n);
+        }
+    }
+    v
 }
 
 pub fn list_dirs(path: &Path) -> Vec<String> {

@@ -164,7 +164,7 @@ impl Profile {
                 }
             }
         }
-        p.avatar = avatar_for(save_dir, &p.guid);
+        p.avatar = configured_asset(save_dir, &p.guid, "avatar");
         if let Ok(text) = super::read_text(dir.join("comp_settings").join("compProfile.lua")) {
             if let Some(LuaValue::Table(root)) = lua::parse_return(&text) {
                 p.active_preset = root.get("ActivePreset").and_then(|v| v.as_str()).unwrap_or_default().to_string();
@@ -289,27 +289,16 @@ impl ThemePlayerConfig {
     }
 }
 
-/// assetsConfig.lua: which judgment graphic the profile uses.
-pub fn judgment_asset(save_dir: &Path, guid: &str) -> Option<PathBuf> {
+/// getAssetPathFromProfileID: assetsConfig.lua maps profile GUIDs to files
+/// under the install's Assets folder ("avatar", "judgment", "toasty").
+pub fn configured_asset(save_dir: &Path, guid: &str, kind: &str) -> Option<PathBuf> {
     let install = save_dir.parent()?;
     let text = super::read_text(save_dir.join("comp_settings").join("assetsConfig.lua")).ok()?;
     let Some(LuaValue::Table(root)) = lua::parse_return(&text) else { return None };
-    let Some(LuaValue::Table(j)) = root.get("judgment") else { return None };
-    let rel = j.get(guid).or_else(|| j.get("default")).and_then(|v| v.as_str())?;
+    let Some(LuaValue::Table(t)) = root.get(kind) else { return None };
+    let rel = t.get(guid).or_else(|| t.get("default")).and_then(|v| v.as_str())?;
     let p = install.join(rel);
-    p.is_file().then_some(p)
-}
-
-/// getAssetPathFromProfileID("avatar"): assetsConfig.lua maps profile
-/// GUIDs to pictures under the install's Assets folder.
-fn avatar_for(save_dir: &Path, guid: &str) -> Option<PathBuf> {
-    let install = save_dir.parent()?;
-    let text = super::read_text(save_dir.join("comp_settings").join("assetsConfig.lua")).ok()?;
-    let Some(LuaValue::Table(root)) = lua::parse_return(&text) else { return None };
-    let Some(LuaValue::Table(av)) = root.get("avatar") else { return None };
-    let rel = av.get(guid).or_else(|| av.get("default")).and_then(|v| v.as_str())?;
-    let p = install.join(rel);
-    p.is_file().then_some(p)
+    p.exists().then_some(p)
 }
 
 /// Every local profile: (id, display name, rating).

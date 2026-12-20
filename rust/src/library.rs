@@ -18,6 +18,8 @@ pub struct ChartMeta {
     pub key: String,
     /// MSD at 0.7x..2.0x, 8 skillsets each (empty when unknown)
     pub msd: Vec<[f32; 8]>,
+    /// seconds at 1.0x, first to last note
+    pub length: f32,
 }
 
 impl ChartMeta {
@@ -100,9 +102,19 @@ pub struct SongMeta {
     pub artist: String,
     pub charts: Vec<ChartMeta>,
     pub banner: Option<PathBuf>,
+    pub subtitle: String,
+    pub credit: String,
+    /// slowest and fastest BPM
+    pub bpm: (f32, f32),
 }
 
 impl SongMeta {
+    /// The title on its own, for looks that show the subtitle under it.
+    pub fn main_title(&self) -> &str {
+        let t = self.title.strip_suffix(self.subtitle.as_str()).unwrap_or(&self.title).trim_end();
+        if t.is_empty() { &self.title } else { t }
+    }
+
     pub fn playable(&self, steps_types: &[&str]) -> bool {
         self.charts.iter().any(|c| steps_types.iter().any(|st| c.steps_type.eq_ignore_ascii_case(st)))
     }
@@ -144,6 +156,8 @@ pub struct Library {
     pub loaded: usize,
 }
 
+static SONGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 fn cache_path() -> Option<PathBuf> {
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))?;
     Some(base.join("etterna-rs").join("songs3.tsv"))
@@ -167,16 +181,20 @@ fn encode(file: &Path, mt: u64, m: &SongMeta) -> String {
         })
         .collect();
     let banner = m.banner.as_ref().map(|b| b.display().to_string()).unwrap_or_default();
-    format!("{}\t{mt}\t{}\t{}\t{}\t{}", file.display(), clean(&m.title), clean(&m.artist), charts.join(";"), banner.replace('\t', " "))
+    let lengths: Vec<String> = m.charts.iter().map(|c| format!("{:.2}", c.length)).collect();
+    let more = format!("{}|{}|{:.3}|{:.3}|{}", clean(&m.subtitle), clean(&m.credit), m.bpm.0, m.bpm.1, lengths.join(","));
+    format!("{}\t{mt}\t{}\t{}\t{}\t{}\t{more}", file.display(), clean(&m.title), clean(&m.artist), charts.join(";"), banner.replace('\t', " "))
 }
 
+/// A cached song. One written before subtitles were kept comes back with
+/// modified time 0, so it's read again, but its MSDs needn't be.
 fn decode(line: &str) -> Option<(String, u64, SongMeta)> {
     let mut it = line.split('\t');
     let file = it.next()?.to_string();
     let mt = it.next()?.parse().ok()?;
     let title = it.next()?.to_string();
     let artist = it.next()?.to_string();
-    let charts = it
+    let mut charts: Vec<ChartMeta> = it
         .next()
         .unwrap_or("")
         .split(';')
@@ -187,24 +205,52 @@ fn decode(line: &str) -> Option<(String, u64, SongMeta)> {
             let key = p.next()?.to_string();
             let v: Vec<f32> = p.next().unwrap_or("").split(',').filter_map(|v| v.parse().ok()).collect();
             let msd = if v.len() == 112 { v.chunks_exact(8).map(|c| c.try_into().unwrap()).collect() } else { Vec::new() };
-            Some(ChartMeta { steps_type, difficulty, meter, key, msd })
+            Some(ChartMeta { steps_type, difficulty, meter, key, msd, length: 0.0 })
         })
         .collect();
     let banner = it.next().filter(|b| !b.is_empty()).map(PathBuf::from);
-    Some((file, mt, SongMeta { title, artist, charts, banner }))
+    let Some(more) = it.next() else {
+        return Some((file, 0, SongMeta { title, artist, charts, banner, subtitle: String::new(), credit: String::new(), bpm: (0.0, 0.0) }));
+    };
+    let mut p = more.split('|');
+    let (subtitle, credit) = (p.next()?.to_string(), p.next()?.to_string());
+    let bpm = (p.next()?.parse().ok()?, p.next()?.parse().ok()?);
+    for (c, l) in charts.iter_mut().zip(p.next()?.split(',')) {
+        c.length = l.parse().unwrap_or(0.0);
+    }
+    Some((file, mt, SongMeta { title, artist, charts, banner, subtitle, credit, bpm }))
 }
 
 pub fn meta_of(song: &Song) -> SongMeta {
     SongMeta {
         title: song.display_title(),
         artist: song.artist.clone(),
-        charts: song.charts.iter().map(|c| ChartMeta { steps_type: c.steps_type.clone(), difficulty: c.difficulty.clone(), meter: c.meter, key: c.chart_key(song), msd: Vec::new() }).collect(),
+        charts: song
+            .charts
+            .iter()
+            .map(|c| {
+                let td = c.timing(song);
+                let notes = c.notes();
+                let mut rows = notes.iter().filter(|n| n.kind.is_scored_tap()).map(|n| n.row);
+                let first = rows.next();
+                let length = first.map_or(0.0, |f| td.time_at_row(rows.last().unwrap_or(f)) - td.time_at_row(f));
+                ChartMeta { steps_type: c.steps_type.clone(), difficulty: c.difficulty.clone(), meter: c.meter, key: c.chart_key(song), msd: Vec::new(), length }
+            })
+            .collect(),
         banner: song.banner.clone(),
+        subtitle: song.subtitle.clone(),
+        credit: song.credit.clone(),
+        bpm: song.timing.min_max_bpm(),
     }
 }
 
 impl Library {
     /// List every song folder now and start loading their metadata.
+    /// Songs the last scan found, for screens without the library at hand.
+    pub fn song_count() -> usize {
+        SONGS.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     pub fn scan(cfg: &GameConfig) -> Library {
         let mut packs: Vec<String> = Vec::new();
         let mut by_pack: Vec<Vec<usize>> = Vec::new();
@@ -241,6 +287,9 @@ impl Library {
             if let Some(text) = cache_file.as_ref().and_then(|p| std::fs::read_to_string(p).ok()) {
                 for line in text.lines() {
                     if let Some((f, mt, m)) = decode(line) {
+                        if mt == 0 {
+                            msd.cached.extend(m.charts.iter().filter(|c| !c.msd.is_empty()).map(|c| (c.key.clone(), c.msd.clone())));
+                        }
                         cache.insert(f, (mt, m));
                     }
                 }
@@ -279,6 +328,7 @@ impl Library {
                 }
             }
         });
+        SONGS.store(songs.len(), std::sync::atomic::Ordering::Relaxed);
         Library { packs: packs2, songs, by_pack: by_pack2, rx, tx: tx_keep, loaded: 0 }
     }
 
@@ -388,8 +438,11 @@ mod tests {
         let m = SongMeta {
             title: "A\tB".into(),
             artist: "C".into(),
-            charts: vec![ChartMeta { steps_type: "dance-single".into(), difficulty: "Hard".into(), meter: 12, key: "Xabc".into(), msd: vec![[1.5; 8]; 14] }],
+            charts: vec![ChartMeta { steps_type: "dance-single".into(), difficulty: "Hard".into(), meter: 12, key: "Xabc".into(), msd: vec![[1.5; 8]; 14], length: 61.5 }],
             banner: Some(PathBuf::from("x/bn.png")),
+            subtitle: "B".into(),
+            credit: "D".into(),
+            bpm: (90.0, 180.5),
         };
         let line = encode(Path::new("x/y.sm"), 5, &m);
         let (f, mt, m2) = decode(&line).unwrap();
@@ -399,5 +452,9 @@ mod tests {
         assert_eq!(m2.charts[0].key, "Xabc");
         assert_eq!(m2.charts[0].msd_at(1.05, 0), 1.5);
         assert_eq!(m2.banner, Some(PathBuf::from("x/bn.png")));
+        assert_eq!((m2.main_title(), m2.credit.as_str(), m2.bpm, m2.charts[0].length), ("A", "D", (90.0, 180.5), 61.5));
+        // a line from before: read again, MSDs kept
+        let (_, mt, old) = decode(line.rsplit_once('\t').unwrap().0).unwrap();
+        assert_eq!((mt, old.charts[0].msd.len()), (0, 14));
     }
 }

@@ -498,6 +498,8 @@ struct Hud {
     /// real time of each judge event, parallel to PlayState::events
     ev_times: Vec<f32>,
     life: f32,
+    /// (real time, life) at each change, for the results' life graph
+    life_log: Vec<(f32, f32)>,
     held_seen: u32,
     let_go_seen: u32,
     flashes: Vec<Option<(f32, crate::noteskin::Flash)>>,
@@ -522,6 +524,7 @@ impl Hud {
             seen: 0,
             ev_times: Vec::new(),
             life: 0.5,
+            life_log: vec![(0.0, 0.5)],
             held_seen: 0,
             let_go_seen: 0,
             flashes: vec![None; columns],
@@ -573,6 +576,9 @@ impl Hud {
         self.held_seen = s.held;
         self.let_go_seen = s.let_go;
         self.life = self.life.clamp(0.0, 1.0);
+        if self.life_log.last().map(|l| l.1) != Some(self.life) {
+            self.life_log.push((real, self.life));
+        }
         while self.taps.front().map(|t| real - t > 1.0).unwrap_or(false) {
             self.taps.pop_front();
         }
@@ -606,8 +612,24 @@ struct Session {
     saved: Option<crate::scores::Saved>,
     /// judge the results screen shows (index into judge::JUDGES)
     view_judge: usize,
+    /// what the other looks' results screens remember
+    view: crate::results::View,
     /// watching a replay: what drives the play
     playback: Option<crate::replay::Playback>,
+}
+
+/// comp's logo for the window and the taskbar, from the pictures in the exe's
+/// icon. Without one miniquad shows its own logo.
+fn window_icon() -> Option<macroquad::miniquad::conf::Icon> {
+    const ICO: &[u8] = include_bytes!("../comp.ico");
+    let at = |i: usize, n: usize| ICO.get(i..i + n).map(|b| b.iter().rev().fold(0usize, |v, b| v << 8 | *b as usize));
+    // an .ico starts with a list of its pictures: width, ..., size, offset
+    let picture = |px: usize| {
+        let entry = (0..at(4, 2)?).map(|k| 6 + 16 * k).find(|&e| at(e, 1) == Some(px))?;
+        let (size, offset) = (at(entry + 8, 4)?, at(entry + 12, 4)?);
+        Some(image::load_from_memory(ICO.get(offset..offset + size)?).ok()?.to_rgba8().into_raw())
+    };
+    Some(macroquad::miniquad::conf::Icon { small: picture(16)?.try_into().ok()?, medium: picture(32)?.try_into().ok()?, big: picture(64)?.try_into().ok()? })
 }
 
 /// Window settings from Preferences.ini.
@@ -620,6 +642,7 @@ pub fn window_conf(cfg: &GameConfig, title: String) -> Conf {
         fullscreen: !p.windowed,
         high_dpi: false,
         window_resizable: true,
+        icon: window_icon(),
         platform: macroquad::miniquad::conf::Platform {
             swap_interval: Some(if p.vsync { 1 } else { 0 }),
             ..Default::default()
@@ -774,7 +797,7 @@ pub async fn gameplay(
         }
         let mut hud = Hud::new(columns);
         hud.measures = crate::elements::MeasureCounter::new(&loot);
-        Ok(Session { hud, state, t0, music_t0: music_start, last_real: 0.0, phase: Phase::Playing, printed: false, saved: None, view_judge: judge_index(windows.scale), playback })
+        Ok(Session { hud, state, t0, music_t0: music_start, last_real: 0.0, phase: Phase::Playing, printed: false, saved: None, view_judge: judge_index(windows.scale), view: Default::default(), playback })
     };
 
     let mut sess = new_session(&mut audio, *rate_io, watching.as_ref(), start)?;
@@ -791,8 +814,12 @@ pub async fn gameplay(
     let mut debouncers: Vec<Vec<crate::elements::Debounce>> = lanes.iter().map(|k| vec![Default::default(); k.len()]).collect();
     // what Discord was last told: (on results, the session's start, rate)
     let mut presence: Option<(bool, Instant, f32)> = None;
+    // A key press started a new session without a frame in between: the press
+    // still reads as new, so it must not be acted on a second time.
+    let mut input_used = false;
 
     loop {
+        let fresh_input = !std::mem::take(&mut input_used);
         ui.begin();
         plugins.tick(ui);
         // what is being customized shows at once
@@ -806,11 +833,12 @@ pub async fn gameplay(
         sess.last_real = real;
 
         // ---- input
-        if any_pressed(&km.restart) && editor.is_none() {
+        if fresh_input && any_pressed(&km.restart) && editor.is_none() {
             if let Some(p) = practice.as_mut() {
                 p.paused = None;
             }
             sess = new_session(&mut audio, *rate_io, watching.as_ref(), start)?;
+            input_used = true;
             continue;
         }
         match sess.phase {
@@ -821,16 +849,18 @@ pub async fn gameplay(
                     }
                     sess.phase = Phase::Results { gave_up: true };
                 }
-                if let Some(pr) = practice.as_mut() {
+                if let Some(pr) = practice.as_mut().filter(|_| fresh_input) {
                     match practice_input(pr, cfg, &km, t, density.last_time(), rate, &mut sess) {
                         PracticeAct::None => {}
                         PracticeAct::Seek(pos) => {
                             sess = new_session(&mut audio, *rate_io, None, pos)?;
+                            input_used = true;
                             continue;
                         }
                         PracticeAct::Rate(d) => {
                             *rate_io = (((*rate_io + d) * 100.0).round() / 100.0).clamp(0.05, 3.0);
                             sess = new_session(&mut audio, *rate_io, None, t)?;
+                            input_used = true;
                             continue;
                         }
                         PracticeAct::Pause => {
@@ -1012,7 +1042,7 @@ pub async fn gameplay(
                         sess.saved = Some(saved);
                     }
                 }
-                if any_pressed(&km.back) {
+                if any_pressed(&km.back) || sess.view.leave {
                     if let Some(a) = audio.as_mut() {
                         a.stop();
                     }
@@ -1038,13 +1068,18 @@ pub async fn gameplay(
                 // comp_accuracy: Up/Down pick the accuracy system; EffectUp/Down
                 // rejudge the play (Wife3, as in Rebirth) or step the judge / OD
                 let played_j = judge_index(windows.scale) as i32 + 1;
-                if any_pressed(&km.menu_up) {
-                    crate::accuracy::step(-1, 0, played_j);
+                // the accuracy systems are comp's; the other looks highlight columns
+                let own = ui.look.kind == crate::look::Kind::Comp;
+                for (keys, d) in [(&km.menu_up, -1), (&km.menu_down, 1)] {
+                    if any_pressed(keys) {
+                        if own {
+                            crate::accuracy::step(d, 0, played_j);
+                        } else {
+                            sess.view.highlight(d, columns);
+                        }
+                    }
                 }
-                if any_pressed(&km.menu_down) {
-                    crate::accuracy::step(1, 0, played_j);
-                }
-                let wife3_view = crate::accuracy::current(played_j).0 == crate::accuracy::Measure::Wife3;
+                let wife3_view = !own || crate::accuracy::current(played_j).0 == crate::accuracy::Measure::Wife3;
                 if any_pressed(&km.effect_up) {
                     if !wife3_view {
                         crate::accuracy::step(0, 1, played_j);
@@ -1121,7 +1156,12 @@ pub async fn gameplay(
         let sh = screen_height();
 
         if let Some(bg) = &bg {
-            let b = cfg.prefs.bg_brightness.clamp(0.0, 1.0);
+            // the other looks' results show it as dim as their themes do
+            let b = match (&sess.phase, ui.look.kind) {
+                (Phase::Results { .. }, crate::look::Kind::TilDeath) => 0.4,
+                (Phase::Results { .. }, crate::look::Kind::Rebirth) => 0.3,
+                _ => cfg.prefs.bg_brightness.clamp(0.0, 1.0),
+            };
             let (tw, th) = (bg.width(), bg.height());
             let scale = (sw / tw).max(sh / th);
             draw_texture_ex(bg, (sw - tw * scale) / 2.0, (sh - th * scale) / 2.0, Color::new(b, b, b, 1.0),
@@ -1141,11 +1181,33 @@ pub async fn gameplay(
             } else {
                 None
             };
-            draw_results(ui, song, chart, rate, &sess.state, cfg, gave_up, autoplay, mode, sess.saved.as_ref(), scores.pb_at(&chartkey, rate), judge::JUDGES[sess.view_judge].0, &chartkey);
+            let view_scale = judge::JUDGES[sess.view_judge].0;
+            if ui.look.kind == crate::look::Kind::Comp {
+                draw_results(ui, song, chart, rate, &sess.state, cfg, gave_up, autoplay, mode, sess.saved.as_ref(), scores.pb_at(&chartkey, rate), view_scale, &chartkey);
+            } else {
+                let status = save_status(rate, gave_up, autoplay, mode, sess.saved.as_ref(), scores.pb_at(&chartkey, rate));
+                crate::results::Results {
+                    song,
+                    chart,
+                    rate,
+                    st: &sess.state,
+                    cfg,
+                    mode,
+                    status: &status,
+                    scores: scores.for_chart(&chartkey),
+                    key: sess.saved.as_ref().map(|s| s.key.as_str()),
+                    msd: plugins.msd(rate),
+                    life: &sess.hud.life_log,
+                    music_t0: sess.music_t0,
+                    view_scale,
+                }
+                .draw(ui, &mut sess.view);
+            }
             if plugins.wants(Hook::Results) {
                 let facts = play_facts(&sess, plugins.chart(rate), cfg, rate, t, kind);
                 plugins.call(Hook::Results, facts, Some(&mut *ui));
             }
+            crate::ui::check_shot();
             next_frame().await;
             continue;
         }
@@ -1380,6 +1442,7 @@ pub async fn gameplay(
             }
         }
 
+        crate::ui::check_shot();
         next_frame().await;
     }
     Ok(last_summary)
@@ -1789,7 +1852,7 @@ fn load_tex(p: &std::path::Path) -> Option<Texture2D> {
 
 impl HudAssets {
     fn load(cfg: &GameConfig) -> HudAssets {
-        let judgment = crate::config::profile::judgment_asset(&cfg.save_dir, &cfg.profile.guid).and_then(|p| {
+        let judgment = cfg.asset("judgment").and_then(|p| {
             let stem = p.file_stem()?.to_string_lossy().to_lowercase();
             let (mut c, mut r) = (1, 1);
             for w in stem.split(|ch: char| ch == ' ' || ch == '(' || ch == ')') {
@@ -2272,6 +2335,33 @@ fn save_allowed(autoplay: bool, gave_up: bool, rate: f32, start: f32, st: &Stats
     !autoplay && !gave_up && rate >= 0.5 && start <= 0.0 && st.total_taps > 0
 }
 
+/// What became of the score, and whether that's bad news.
+fn save_status(rate: f32, gave_up: bool, autoplay: bool, mode: Option<&str>, saved: Option<&crate::scores::Saved>, pb: Option<&crate::scores::Score>) -> (String, bool) {
+    if let Some(m) = mode {
+        return (format!("{m}: not saved"), false);
+    }
+    if autoplay {
+        return ("Autoplay: not saved".into(), true);
+    }
+    if gave_up {
+        return ("Quit early: not saved".into(), true);
+    }
+    if rate < 0.5 {
+        return ("Not saved under 0.5x".into(), true);
+    }
+    let Some(sv) = saved else { return ("Not saved".into(), true) };
+    if sv.error.is_some() {
+        return ("Couldn't save the score".into(), true);
+    }
+    let text = match (sv.new_pb, sv.previous_best, pb) {
+        (true, Some((w, _)), _) => format!("Saved  ·  new PB at this rate (was {:.2}% J4)", w * 100.0),
+        (true, None, _) => "Saved  ·  first score at this rate".to_string(),
+        (false, _, Some(p)) => format!("Saved  ·  PB at this rate {:.2}% J4", p.wife_j4 * 100.0),
+        (false, _, None) => "Saved".to_string(),
+    };
+    (text, false)
+}
+
 /// comp's results screen (ScreenEvaluation decorations/default.lua).
 #[allow(clippy::too_many_arguments)]
 fn draw_results(
@@ -2360,35 +2450,8 @@ fn draw_results(
             x += (cw + gap_c) * squeeze;
         }
     }
-    let status_text;
-    let mode_text;
-    let (status, bad) = if let Some(m) = mode {
-        mode_text = format!("{m}: not saved");
-        (mode_text.as_str(), false)
-    } else if autoplay {
-        ("Autoplay: not saved", true)
-    } else if gave_up {
-        ("Quit early: not saved", true)
-    } else if rate < 0.5 {
-        ("Not saved under 0.5x", true)
-    } else {
-        match saved {
-            Some(sv) if sv.error.is_some() => ("Couldn't save the score", true),
-            Some(sv) => {
-                status_text = match (sv.new_pb, sv.previous_best) {
-                    (true, Some((w, _))) => format!("Saved  ·  new PB at this rate (was {:.2}% J4)", w * 100.0),
-                    (true, None) => "Saved  ·  first score at this rate".to_string(),
-                    (false, _) => match pb {
-                        Some(p) => format!("Saved  ·  PB at this rate {:.2}% J4", p.wife_j4 * 100.0),
-                        None => "Saved".to_string(),
-                    },
-                };
-                (status_text.as_str(), false)
-            }
-            None => ("Not saved", true),
-        }
-    };
-    ui.text_ex(status, lx + 24.0, 334.0, 16.0, if bad { BAD } else { DIM }, Align::Left, Some(lw - 48.0), false);
+    let (status, bad) = save_status(rate, gave_up, autoplay, mode, saved, pb);
+    ui.text_ex(&status, lx + 24.0, 334.0, 16.0, if bad { BAD } else { DIM }, Align::Left, Some(lw - 48.0), false);
     // EtternaOnline upload of the score just saved
     if let Some(up) = saved.filter(|sv| sv.error.is_none() && mode.is_none()).and_then(|sv| crate::upload::status(&sv.key)) {
         ui.text_ex(&up.text(), lx + 24.0, 355.0, 14.0, if up.bad() { BAD } else { DIM }, Align::Left, Some(lw - 48.0), false);
