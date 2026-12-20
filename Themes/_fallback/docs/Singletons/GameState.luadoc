@@ -1,3 +1,0 @@
---- Game state singleton class
--- @classmod Gamestate
--- @alias GAMESTATE

@@ -1,3 +1,0 @@
---- Arch specific function namespace
--- @classmod Arch
--- @alias HOOKS
