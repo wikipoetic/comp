@@ -74,6 +74,44 @@ pub fn rate_text(r: f32) -> String {
 
 const INTER: &[u8] = include_bytes!("../../tools/fonts/inter/Inter-Medium.ttf");
 const INTER_BOLD: &[u8] = include_bytes!("../../tools/fonts/inter/Inter-SemiBold.ttf");
+
+/// One of comp's fonts (compConfig Font): text and bold faces, and the
+/// factor that makes their lowercase letters as wide as Inter's. The faces
+/// are fixed weights cut from the families' variable fonts.
+struct Family {
+    key: &'static str,
+    regular: &'static [u8],
+    bold: &'static [u8],
+    scale: (f32, f32),
+}
+
+/// Every font but Inter, the default.
+const FAMILIES: &[Family] = &[
+    Family {
+        key: "manrope",
+        regular: include_bytes!("../../tools/fonts/manrope/Manrope-500.ttf"),
+        bold: include_bytes!("../../tools/fonts/manrope/Manrope-700.ttf"),
+        scale: (1.0236, 1.0026),
+    },
+    Family {
+        key: "montserrat",
+        regular: include_bytes!("../../tools/fonts/montserrat/Montserrat-700.ttf"),
+        bold: include_bytes!("../../tools/fonts/montserrat/Montserrat-800.ttf"),
+        scale: (0.9034, 0.9008),
+    },
+    Family {
+        key: "jakarta",
+        regular: include_bytes!("../../tools/fonts/plusjakartasans/PlusJakartaSans-600.ttf"),
+        bold: include_bytes!("../../tools/fonts/plusjakartasans/PlusJakartaSans-800.ttf"),
+        scale: (0.9828, 0.9741),
+    },
+];
+
+/// Characters every family draws; text with others is set in Inter.
+fn in_all_families(t: &str) -> bool {
+    t.chars().all(|c| matches!(c as u32, 0x20..=0x17E | 0x2013 | 0x2014 | 0x2018..=0x201A | 0x201C..=0x201E | 0x2022 | 0x2026))
+}
+
 const LOGO: &[u8] = include_bytes!("../../Themes/comp/Graphics/comp logo.png");
 
 /// Inter's cap height / em; comp's 24px font has a 14px cap height.
@@ -89,6 +127,8 @@ pub enum Align {
 pub struct Ui {
     regular: Font,
     bold: Font,
+    /// the player's font when it isn't Inter, with its text and bold faces
+    chosen: Option<(&'static Family, Font, Font)>,
     pub logo: Texture2D,
     pub accent: Color,
     /// comp's theme: accent-coloured things follow its gradient or pulse
@@ -106,20 +146,34 @@ fn needs_fallback(t: &str) -> bool {
     t.chars().any(|c| matches!(c as u32, 0x2190..=0x2BFF | 0x2E80..=0xD7FF | 0xF900..=0xFAFF | 0xFE30..=0xFE4F | 0xFF00..=0xFFEF | 0x1F000..))
 }
 
+/// A font whose glyph texture already has room for a full screen of text.
+/// macroquad doubles that texture when it runs full, and the text drawn
+/// earlier in that frame then points at the old one and comes out garbled.
+/// A dash this wide can't fit a smaller texture, and takes little of it.
+fn load_font(bytes: &[u8]) -> Result<Font, macroquad::Error> {
+    let font = load_ttf_font_from_bytes(bytes)?;
+    font.populate_font_cache(&['\u{2014}'], 1500);
+    Ok(font)
+}
+
 impl Ui {
     pub fn new(accent: Color) -> Ui {
-        let regular = load_ttf_font_from_bytes(INTER).expect("embedded Inter");
-        let bold = load_ttf_font_from_bytes(INTER_BOLD).expect("embedded Inter SemiBold");
+        let regular = load_font(INTER).expect("embedded Inter");
+        let bold = load_font(INTER_BOLD).expect("embedded Inter SemiBold");
         let logo = Texture2D::from_file_with_format(LOGO, Some(ImageFormat::Png));
         logo.set_filter(FilterMode::Linear);
         let theme = crate::comp_theme::Theme { colors: vec![accent], ..Default::default() };
-        Ui { regular, bold, logo, accent, theme, s: 1.0, images: ImageCache::new(), fallback: std::cell::OnceCell::new() }
+        Ui { regular, bold, chosen: None, logo, accent, theme, s: 1.0, images: ImageCache::new(), fallback: std::cell::OnceCell::new() }
     }
 
     /// Use comp's theme (and skin) from the settings.
     pub fn set_theme(&mut self, cfg: &crate::config::GameConfig) {
         self.theme = crate::comp_theme::Theme::from_cfg(cfg);
         self.accent = self.theme.accent();
+        let key = cfg.comp_str("Font").unwrap_or_default();
+        if self.chosen.as_ref().map(|c| c.0.key) != Some(key.as_str()) {
+            self.chosen = FAMILIES.iter().find(|f| f.key == key).and_then(|f| Some((f, load_font(f.regular).ok()?, load_font(f.bold).ok()?)));
+        }
     }
 
     /// The theme's colour for an accent-coloured thing at screen x (pixels);
@@ -158,27 +212,32 @@ impl Ui {
         draw_rectangle_lines(x * self.s, y * self.s, w * self.s, h * self.s, t * self.s, c);
     }
 
-    /// The font to draw `t` with: Inter, or a Windows CJK font when Inter
-    /// lacks its characters.
-    fn font_for(&self, t: &str, bold: bool) -> &Font {
+    /// The font to draw `t` with and its size factor: the player's, Inter,
+    /// or a Windows CJK font when Inter lacks its characters.
+    fn font_for(&self, t: &str, bold: bool) -> (&Font, f32) {
         if needs_fallback(t) {
             let f = self.fallback.get_or_init(|| {
                 let dir = std::path::Path::new(r"C:\Windows\Fonts");
                 ["YuGothM.ttc", "meiryo.ttc", "msgothic.ttc", "msyh.ttc", "malgun.ttf"]
                     .iter()
                     .filter_map(|n| std::fs::read(dir.join(n)).ok())
-                    .find_map(|b| load_ttf_font_from_bytes(&b).ok())
+                    .find_map(|b| load_font(&b).ok())
             });
             if let Some(f) = f {
-                return f;
+                return (f, 1.0);
             }
         }
-        if bold { &self.bold } else { &self.regular }
+        match &self.chosen {
+            Some((f, _, b)) if bold && in_all_families(t) => (b, f.scale.1),
+            Some((f, r, _)) if in_all_families(t) => (r, f.scale.0),
+            _ => (if bold { &self.bold } else { &self.regular }, 1.0),
+        }
     }
 
     fn params(&self, t: &str, size: f32, bold: bool, color: Color) -> TextParams<'_> {
-        let em = (size * EM_PER_NOMINAL * self.s).round().max(5.0);
-        TextParams { font: Some(self.font_for(t, bold)), font_size: em as u16, color, ..Default::default() }
+        let (font, scale) = self.font_for(t, bold);
+        let em = (size * EM_PER_NOMINAL * scale * self.s).round().max(5.0);
+        TextParams { font: Some(font), font_size: em as u16, color, ..Default::default() }
     }
 
     /// Width of `t` in units.
@@ -230,8 +289,8 @@ impl Ui {
             return 0.0;
         }
         let color = self.painted(color, x).unwrap_or(color);
-        let font = self.font_for(t, bold);
-        let fs = size.round().clamp(4.0, 400.0) as u16;
+        let (font, scale) = self.font_for(t, bold);
+        let fs = (size * scale).round().clamp(4.0, 400.0) as u16;
         let d = measure_text(t, Some(font), fs, 1.0);
         let sx = match max {
             Some(m) if d.width > m && m > 0.0 => m / d.width,
@@ -246,7 +305,8 @@ impl Ui {
     }
 
     pub fn measure_px(&self, t: &str, size: f32) -> f32 {
-        measure_text(t, Some(self.font_for(t, false)), size.round().max(5.0) as u16, 1.0).width
+        let (font, scale) = self.font_for(t, false);
+        measure_text(t, Some(font), (size * scale).round().max(5.0) as u16, 1.0).width
     }
 
     /// Draw an image covering (x,y,w,h), cropping what overflows.

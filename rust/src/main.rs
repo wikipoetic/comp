@@ -24,6 +24,7 @@ mod lua;
 mod menu;
 mod minacalc;
 mod noteskin;
+mod noteskin_lua;
 mod osk;
 mod nps;
 mod online;
@@ -159,12 +160,33 @@ fn main() {
     }
 }
 
+/// Started by double-click, Windows opens a console just for us: close it.
+/// One we share (a terminal) stays.
+fn drop_own_console() {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetConsoleProcessList(list: *mut u32, count: u32) -> u32;
+            fn FreeConsole() -> i32;
+        }
+        let mut ids = [0u32; 2];
+        // SAFETY: the list has room for `count` ids; FreeConsole takes nothing
+        unsafe {
+            if GetConsoleProcessList(ids.as_mut_ptr(), 2) == 1 {
+                FreeConsole();
+            }
+        }
+    }
+}
+
 fn run() -> Result<()> {
     let cli = Cli::parse();
     let cfg = config::GameConfig::load(cli.game_dir.as_deref())?;
     let cmd = cli.cmd.unwrap_or(Cmd::Menu { windowed: false });
     match cmd {
         Cmd::Menu { windowed } => {
+            drop_own_console();
             let mut cfg = cfg;
             if windowed {
                 cfg.prefs.windowed = true;

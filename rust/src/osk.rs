@@ -323,6 +323,58 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Brings over the skins comp's editor made: NoteSkins/dance/<name>/
+/// comp-skin.json and its pictures in Save/comp_osk/<raw>. Each name once
+/// (imported.txt), so a skin deleted here stays deleted.
+pub fn import_installed(game_dir: &Path, save_dir: &Path) -> usize {
+    import_into(&root(), game_dir, save_dir)
+}
+
+fn import_into(root: &Path, game_dir: &Path, save_dir: &Path) -> usize {
+    let dance = game_dir.join("NoteSkins").join("dance");
+    let list = root.join("imported.txt");
+    let mut done: Vec<String> = std::fs::read_to_string(&list).unwrap_or_default().lines().map(str::to_string).collect();
+    let mut made = 0;
+    for folder in crate::config::list_dirs(&dance) {
+        let Ok(text) = crate::config::read_text(dance.join(&folder).join("comp-skin.json")) else { continue };
+        if done.iter().any(|d| d.eq_ignore_ascii_case(&folder)) {
+            continue;
+        }
+        let dir = root.join(&folder);
+        if !dir.join("comp-skin.json").is_file() {
+            match import_one(&text, &folder, &dir, save_dir) {
+                Ok(()) => made += 1,
+                Err(e) => {
+                    // not listed as done: tried again next start
+                    eprintln!("skin {folder}: could not bring it over: {e}");
+                    continue;
+                }
+            }
+        }
+        done.push(folder);
+        let _ = std::fs::create_dir_all(root).and_then(|_| std::fs::write(&list, done.join("\n") + "\n"));
+    }
+    made
+}
+
+fn import_one(text: &str, name: &str, dir: &Path, save_dir: &Path) -> Result<(), String> {
+    let mut data: SkinData = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let json: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let raw = json["raw"].as_str().unwrap_or(name);
+    if raw.is_empty() || raw.contains(['/', '\\', ':']) || raw == ".." {
+        return Err(format!("odd picture folder {raw:?}"));
+    }
+    let from = save_dir.join("comp_osk").join(raw);
+    if !from.is_dir() {
+        return Err(format!("{} is missing", from.display()));
+    }
+    copy_dir(&from, &dir.join("raw")).map_err(|e| e.to_string())?;
+    data.name = name.to_string();
+    // written last: a skin with a comp-skin.json is complete
+    let out = serde_json::to_string_pretty(&data).map_err(|e| e.to_string())?;
+    std::fs::write(dir.join("comp-skin.json"), out).map_err(|e| e.to_string())
+}
+
 /// Makes sure comp's own skin is there and made from this build's pictures,
 /// keeping the player's edits.
 pub fn ensure_builtin() -> Option<String> {
@@ -392,7 +444,7 @@ fn default_suffix(col: usize, keys: usize) -> &'static str {
     if col.min(keys + 1 - col) % 2 == 1 { "1" } else { "2" }
 }
 
-fn pic_size(path: &Path) -> Option<(u32, u32)> {
+pub fn pic_size(path: &Path) -> Option<(u32, u32)> {
     let b = std::fs::read(path).ok()?;
     // PNG: width/height in the IHDR
     if b.len() > 24 && &b[1..4] == b"PNG" {
@@ -638,9 +690,17 @@ pub fn from_noteskin(dir: &Path, new_name: &str, noteskins: &[String]) -> Result
         format!("Base: {base}"),
         String::new(),
     ];
+    // the copy draws its parts as wide as the noteskin does
+    if let Some(c) = NoteSkinSpec::load(dir, ns_buttons(4), false).columns.first() {
+        let width = |p: &Part| p.sprite.as_ref().and_then(|s| s.units).map(|(w, _)| w / UNIT);
+        let list: Vec<String> = [("note", &c.tap), ("key", &c.receptor), ("body", &c.hold_body)].iter().filter_map(|(k, p)| width(p).map(|w| format!("{k}={w:.4}"))).collect();
+        if !list.is_empty() {
+            ini.insert(7, format!("Sizes: {}", list.join(",")));
+        }
+    }
     let mut any = false;
     for keys in KEYMODES {
-        let spec = NoteSkinSpec::load(dir, ns_buttons(keys));
+        let spec = NoteSkinSpec::load(dir, ns_buttons(keys), false);
         let mut sec = Vec::new();
         let mut key_h = None;
         for (i, c) in spec.columns.iter().enumerate() {
@@ -803,7 +863,7 @@ pub fn build_data(data: &SkinData, keys: usize, fallback: Option<&NoteSkinSpec>)
         if !images.contains_key(&key) {
             images.insert(key.clone(), paint(&img, &colors, &own));
         }
-        Some(SpriteSpec { path: key, cols: 1, rows: n, color_spacing_y: if n > 1 { 1.0 / n as f32 } else { 0.0 } })
+        Some(SpriteSpec { path: key, cols: 1, rows: n, color_spacing_y: if n > 1 { 1.0 / n as f32 } else { 0.0 }, units: None })
     };
 
     let mut columns = Vec::new();
@@ -819,7 +879,7 @@ pub fn build_data(data: &SkinData, keys: usize, fallback: Option<&NoteSkinSpec>)
         let head = sprite(&head_pic, note_colors, &head_snaps, &mut images);
         let body = sprite(&c.body, body_colors.clone(), &None, &mut images);
         let tail = sprite(&c.tail, body_colors, &None, &mut images);
-        let plain = |pic: &Option<Pic>| pic.as_ref().map(|p| SpriteSpec { path: raw.join(&p.src), cols: 1, rows: 1, color_spacing_y: 0.0 });
+        let plain = |pic: &Option<Pic>| pic.as_ref().map(|p| SpriteSpec { path: raw.join(&p.src), cols: 1, rows: 1, color_spacing_y: 0.0, units: None });
         let key = plain(&c.key);
         let key_down = if p.receptor_feedback { plain(&c.key_down) } else { None };
         let part = |s: Option<SpriteSpec>| Part { sprite: s, overlay: None, rotation: 0.0 };
@@ -902,6 +962,26 @@ mod tests {
         let out = paint(&img, &["#FF0000".into(), "".into()], &[]);
         assert_eq!(&out.bytes[0..4], &[128, 0, 0, 200]);
         assert_eq!(&out.bytes[4..8], &[128, 64, 0, 200]);
+    }
+
+    #[test]
+    fn brings_over_comps_skins_once() {
+        let base = std::env::temp_dir().join(format!("etterna-rs-osk-{}", std::process::id()));
+        let (game, save, root) = (base.join("g"), base.join("g").join("Save"), base.join("skins"));
+        let ns = game.join("NoteSkins").join("dance").join("mine");
+        std::fs::create_dir_all(&ns).unwrap();
+        std::fs::create_dir_all(save.join("comp_osk").join("pics")).unwrap();
+        std::fs::write(save.join("comp_osk").join("pics").join("p1.png"), b"x").unwrap();
+        std::fs::write(ns.join("comp-skin.json"), r##"{"format":"comp-osk","version":7,"name":"mine","title":"mine","raw":"pics","strips":{},"params":{"showKeys":false},"keys":{"4":{"hitPosition":448,"columnWidth":[64],"columns":[{"color":"#FF9EF9","note":{"file":"img/p1.png","src":"p1.png","w":2,"h":2,"x2":false},"strips":{}}]}}}"##).unwrap();
+        assert_eq!(import_into(&root, &game, &save), 1);
+        let d: SkinData = serde_json::from_str(&std::fs::read_to_string(root.join("mine").join("comp-skin.json")).unwrap()).unwrap();
+        assert!(!d.params.show_keys);
+        assert_eq!(d.keys["4"].columns[0].color.as_deref(), Some("#FF9EF9"));
+        assert!(root.join("mine").join("raw").join("p1.png").is_file());
+        // deleted here: stays deleted
+        std::fs::remove_dir_all(root.join("mine")).unwrap();
+        assert_eq!(import_into(&root, &game, &save), 0);
+        std::fs::remove_dir_all(base).ok();
     }
 
     #[test]

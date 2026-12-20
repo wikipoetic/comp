@@ -235,11 +235,11 @@ impl Skin {
         let s = match crate::osk::find(&name) {
             Some(comp) => {
                 let fb = cfg.game_dir.join("NoteSkins").join("dance").join("default");
-                let fb = fb.is_dir().then(|| NoteSkinSpec::load(&fb, buttons));
+                let fb = fb.is_dir().then(|| NoteSkinSpec::load(&fb, buttons, false));
                 let b = crate::osk::build(&comp, buttons.len(), fb.as_ref())?;
                 Self::load_with(b.spec, b.images, Some(b.look))
             }
-            None => Skin::load(NoteSkinSpec::load(&cfg.noteskin_dir_for(game)?, buttons)),
+            None => Skin::load(NoteSkinSpec::load(&cfg.noteskin_dir_for(game)?, buttons, cfg.modifiers.reverse >= 0.5)),
         };
         let th = &cfg.profile.theme;
         let mut s = s;
@@ -284,12 +284,22 @@ impl Skin {
         self.hs = hs;
     }
 
-    /// Drawn height of a part `size` px wide (0 without a picture).
+    /// Drawn size of a sprite's frame in a column `size` px wide.
+    fn dims(&self, sp: &SpriteSpec, tex: &Texture2D, size: f32) -> (f32, f32) {
+        match sp.units {
+            Some((w, h)) => (size * w / crate::osk::UNIT, size * h / crate::osk::UNIT * self.hs),
+            None => {
+                let (fw, fh) = (tex.width() / sp.cols as f32, tex.height() / sp.rows as f32);
+                (size, size * fh / fw.max(1.0) * self.hs)
+            }
+        }
+    }
+
+    /// Drawn height of a part in a column `size` px wide (0 without a picture).
     fn part_h(&self, part: &Part, size: f32) -> f32 {
         let Some(sp) = &part.sprite else { return 0.0 };
         let Some(t) = self.tex.get(&sp.path) else { return 0.0 };
-        let (fw, fh) = (t.tex.width() / sp.cols as f32, t.tex.height() / sp.rows as f32);
-        size * fh / fw.max(1.0) * self.hs
+        self.dims(sp, &t.tex, size).1
     }
 
     /// A note's size and centre: comp skins scale notes, and with the osu!
@@ -331,7 +341,9 @@ impl Skin {
         let part = &self.spec.columns[c.min(self.spec.columns.len() - 1)].receptor;
         let pressed = pressed && part.overlay.is_some();
         let Some(l) = &self.look else {
-            return self.draw_rot(part, pressed, x, ry, size, 0, anim, tint, false, rot);
+            // a noteskin's press picture lies over the receptor
+            let drew = self.draw_rot(part, false, x, ry, size, 0, anim, tint, false, rot);
+            return (pressed && self.draw_rot(part, true, x, ry, size, 0, anim, tint, false, rot)) || drew;
         };
         if !l.show_keys {
             return true;
@@ -377,15 +389,14 @@ impl Skin {
         }
         let fx = (frame % sp.cols) as f32 * fw;
         let fy = (frame / sp.cols) as f32 * fh + sy;
-        // keep the sprite's aspect; width = size
-        let h = size * fh / fw * self.hs;
+        let (w, h) = self.dims(sp, &t.tex, size);
         draw_texture_ex(
             &t.tex,
-            x - size / 2.0,
+            x - w / 2.0,
             y - h / 2.0,
             tint,
             DrawTextureParams {
-                dest_size: Some(vec2(size, h)),
+                dest_size: Some(vec2(w, h)),
                 source: Some(Rect::new(fx, fy.min(th - fh), fw, fh)),
                 rotation: (part.rotation + rot).to_radians(),
                 flip_y: flip,
@@ -403,7 +414,7 @@ impl Skin {
             let (tw, th) = (t.tex.width(), t.tex.height());
             let fw = tw / sp.cols as f32;
             let fh = th / sp.rows as f32;
-            let seg = size * fh / fw * self.hs; // px height of one tile
+            let (size, seg) = self.dims(sp, &t.tex, size); // seg: px height of one tile
             if len <= 0.0 {
                 return seg;
             }
@@ -439,7 +450,7 @@ impl Skin {
             if let Some(t) = self.tex.get(&sp.path) {
                 let fw = t.tex.width() / sp.cols as f32;
                 let fh = t.tex.height() / sp.rows as f32;
-                let ch = size * fh / fw * self.hs;
+                let (size, ch) = self.dims(sp, &t.tex, size);
                 // comp skins centre the tail on the end unless it hangs past it
                 let cy = match &self.look {
                     Some(l) if !l.tail_attached => y1 - ch / 2.0,

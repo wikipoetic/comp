@@ -92,6 +92,7 @@ impl GameConfig {
         let profile = Profile::load(&save_dir, &prefs.default_profile_p1, &game);
         let mut noteskins = list_dirs(&game_dir.join("NoteSkins").join(&game));
         // comp skins (the skin editor's) first, comp's own made if missing
+        crate::osk::import_installed(&game_dir, &save_dir);
         crate::osk::ensure_builtin();
         for (i, n) in crate::osk::installed().into_iter().enumerate() {
             if !noteskins.iter().any(|x| x.eq_ignore_ascii_case(&n)) {

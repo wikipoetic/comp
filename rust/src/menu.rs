@@ -630,7 +630,7 @@ impl App {
         let out = self.set_panel.frame(&self.ui, &mut self.cfg, up, down, left, right, ok, back);
         for k in &out.changed {
             match *k {
-                "AccentColor" | "reset" | "Skin" | "ChristmasInDecember" => self.ui.set_theme(&self.cfg),
+                "AccentColor" | "reset" | "Skin" | "Font" | "ChristmasInDecember" => self.ui.set_theme(&self.cfg),
                 "CompOnlineEnabled" => {
                     self.online = Online::new(OnlineConfig::from_cfg(&self.cfg));
                     self.online.start();

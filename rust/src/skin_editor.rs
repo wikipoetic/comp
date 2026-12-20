@@ -399,11 +399,11 @@ impl SkinEditor {
         self.preview = match &self.data {
             Some(d) => {
                 let fb = dance.join("default");
-                let fb = fb.is_dir().then(|| NoteSkinSpec::load(&fb, buttons));
+                let fb = fb.is_dir().then(|| NoteSkinSpec::load(&fb, buttons, false));
                 let b = osk::build_data(d, self.keys, fb.as_ref());
                 Some(Skin::load_with(b.spec, b.images, Some(b.look)))
             }
-            None => self.original.as_ref().map(|o| Skin::load_with(NoteSkinSpec::load(&dance.join(o), buttons), Default::default(), None)),
+            None => self.original.as_ref().map(|o| Skin::load_with(NoteSkinSpec::load(&dance.join(o), buttons, cfg.modifiers.reverse >= 0.5), Default::default(), None)),
         };
         if let Some(s) = self.preview.as_mut() {
             s.set_hs(hs);

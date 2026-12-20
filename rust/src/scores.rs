@@ -71,15 +71,7 @@ impl ScoreDb {
     /// Profile scores plus our own. Every file is optional.
     pub fn load(cfg: &GameConfig) -> Self {
         let own = crate::config::overrides::data_dir().join("scores.xml");
-        let mut files = vec![cfg.profile.dir.join("Etterna.xml")];
-        // comp installed next to Etterna starts with an empty profile; the
-        // scores the player already has are in Etterna's.
-        if let Some(parent) = cfg.game_dir.parent() {
-            let etterna = parent.join("Etterna").join("Save").join("LocalProfiles").join(&cfg.profile.id).join("Etterna.xml");
-            if etterna != files[0] {
-                files.push(etterna);
-            }
-        }
+        let files = install_files(cfg);
         let mut db = ScoreDb { path: Some(own.clone()), ..Default::default() };
         let mut seen = HashSet::new();
         for (f, src) in files.iter().map(|f| (f, Source::Profile)).chain([(&own, Source::Local)]) {
@@ -392,12 +384,34 @@ fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('\'', "&apos;").replace('"', "&quot;")
 }
 
+/// The installs' Etterna.xml files that hold this player's scores: the
+/// profile's own, and the one with the same id in the Etterna install next
+/// to comp. Ids are just numbers (00000000), so Etterna's counts only when
+/// it is the same player by name, or comp's profile has no scores yet.
+fn install_files(cfg: &GameConfig) -> Vec<PathBuf> {
+    let own = cfg.profile.dir.join("Etterna.xml");
+    let mut v = vec![own.clone()];
+    let Some(parent) = cfg.game_dir.parent() else { return v };
+    let save = parent.join("Etterna").join("Save");
+    let other = save.join("LocalProfiles").join(&cfg.profile.id);
+    let file = other.join("Etterna.xml");
+    if file != own && file.is_file() {
+        let name = |dir: &Path| crate::config::ini::Ini::load(&dir.join("Editable.ini")).ok().and_then(|i| i.get("Editable", "DisplayName").map(|n| n.trim().to_lowercase())).filter(|n| !n.is_empty());
+        let empty = !crate::config::read_text(&own).is_ok_and(|x| x.contains("<Score Key="));
+        if shares_scores(empty, name(&cfg.profile.dir).as_deref(), name(&other).as_deref()) {
+            v.push(file);
+        }
+    }
+    v
+}
+
+fn shares_scores(own_empty: bool, own_name: Option<&str>, other_name: Option<&str>) -> bool {
+    own_empty || (own_name.is_some() && own_name == other_name)
+}
+
 /// For the `scores` command.
 pub fn profile_files(cfg: &GameConfig) -> Vec<PathBuf> {
-    let mut v = vec![cfg.profile.dir.join("Etterna.xml")];
-    if let Some(p) = cfg.game_dir.parent() {
-        v.push(p.join("Etterna").join("Save").join("LocalProfiles").join(&cfg.profile.id).join("Etterna.xml"));
-    }
+    let mut v = install_files(cfg);
     v.push(crate::config::overrides::data_dir().join("scores.xml"));
     v.into_iter().filter(|p: &PathBuf| Path::new(p).exists()).collect()
 }
@@ -420,6 +434,14 @@ mod tests {
         assert_eq!(s.tns, [293, 183, 123, 32, 14, 12, 1]);
         assert_eq!((s.held, s.let_go), (12, 2));
         assert_eq!(s.overall, Some(4.299));
+    }
+
+    #[test]
+    fn other_players_scores_stay_out() {
+        assert!(shares_scores(true, Some("a"), Some("b")));
+        assert!(shares_scores(false, Some("a"), Some("a")));
+        assert!(!shares_scores(false, Some("a"), Some("b")));
+        assert!(!shares_scores(false, None, None));
     }
 
     #[test]

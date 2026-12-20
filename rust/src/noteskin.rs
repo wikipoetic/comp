@@ -1,6 +1,8 @@
-//! Loads Etterna/StepMania noteskins from disk without running their Lua.
+//! Loads Etterna/StepMania noteskins from disk.
 //!
-//! Resolution follows NoteSkinManager: `<Button> <Element>` is looked up in
+//! The skin's NoteSkin.lua says what each element draws (noteskin_lua.rs).
+//! Elements it can't answer for are worked out from the files alone, where
+//! resolution follows NoteSkinManager: `<Button> <Element>` is looked up in
 //! the skin, then its fallback (`common`), then `dance/default`; `.redir`
 //! files point at another element; `.lua` actors are scanned for the textures
 //! they load (`NOTESKIN:GetPath("_down", "tap note")`, `Texture = "_arrow"`).
@@ -20,6 +22,9 @@ pub struct SpriteSpec {
     /// Texture-coordinate offset per note colour (metrics
     /// `TapNoteNoteColorTextureCoordSpacingY`); 0 means no quant colours.
     pub color_spacing_y: f32,
+    /// Size of a frame in noteskin units (a column is 64), from the name's
+    /// "(res WxH)" / "(doubleres)" or the picture; None: one column wide.
+    pub units: Option<(f32, f32)>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -167,9 +172,100 @@ fn split_name(file: &Path) -> (String, u32, u32, bool) {
 
 const IMG_EXT: [&str; 4] = ["png", "jpg", "jpeg", "bmp"];
 
+/// The "(res WxH)" of a file name: the size the whole sheet stands for.
+fn res_hint(file: &Path) -> Option<(f32, f32)> {
+    let s = file.file_stem()?.to_string_lossy().to_lowercase();
+    let (w, h) = s.split("(res ").nth(1)?.split(')').next()?.split_once('x')?;
+    Some((w.trim().parse().ok()?, h.trim().parse().ok()?))
+}
+
+/// RageBitmapTexture's source frame size.
+fn frame_units(file: &Path, cols: u32, rows: u32, doubleres: bool) -> Option<(f32, f32)> {
+    let (w, h) = res_hint(file).or_else(|| {
+        let k = if doubleres { 0.5 } else { 1.0 };
+        crate::osk::pic_size(file).map(|(w, h)| (w as f32 * k, h as f32 * k))
+    })?;
+    Some((w / cols as f32, h / rows as f32)).filter(|(w, h)| *w > 0.0 && *h > 0.0)
+}
+
 struct Resolver {
     dirs: Vec<SkinDir>,
     color_spacing_y: BTreeMap<String, f32>,
+}
+
+/// The skin's folders as its Lua looks files up (GetPathFromDirAndFile).
+struct LuaFiles {
+    dirs: Vec<(PathBuf, Vec<PathBuf>)>,
+    metrics: Vec<crate::config::ini::Ini>,
+}
+
+/// The file called `want` ("down tap note"): scripts, pictures, then redirs.
+fn pick(files: &[PathBuf], want: &str) -> Option<PathBuf> {
+    let rank = |p: &PathBuf| match p.extension().map(|e| e.to_string_lossy().to_lowercase()).as_deref() {
+        Some("lua") => Some(0),
+        Some(e) if IMG_EXT.contains(&e) => Some(1),
+        Some("redir") => Some(2),
+        Some("ini") | None => None,
+        _ => Some(3),
+    };
+    let named = |f: &PathBuf| split_name(f).0 == want || f.file_name().is_some_and(|n| n.to_string_lossy().to_lowercase() == want);
+    files.iter().filter(|f| named(f)).filter_map(|f| Some((rank(f)?, f))).min_by_key(|(r, _)| *r).map(|(_, f)| f.clone())
+}
+
+impl LuaFiles {
+    fn named(&self, name: &str) -> Option<PathBuf> {
+        let want = name.trim().to_lowercase();
+        self.dirs.iter().find_map(|(_, files)| pick(files, &want))
+    }
+
+    /// Where a .redir leads.
+    fn follow(&self, mut p: PathBuf) -> Option<PathBuf> {
+        for _ in 0..20 {
+            if !p.extension().is_some_and(|e| e.eq_ignore_ascii_case("redir")) {
+                return Some(p);
+            }
+            p = self.named(crate::config::read_text(&p).ok()?.lines().next()?)?;
+        }
+        None
+    }
+}
+
+impl crate::noteskin_lua::Files for LuaFiles {
+    fn path(&self, button: &str, element: &str) -> Option<PathBuf> {
+        let p = if button.is_empty() {
+            self.named(element)
+        } else {
+            self.named(&format!("{button} {element}")).or_else(|| self.named(&format!("Fallback {element}")))
+        };
+        self.follow(p?)
+    }
+
+    fn near(&self, dir: &str, name: &str) -> Option<PathBuf> {
+        let full = Path::new(name);
+        if full.is_absolute() {
+            return full.is_file().then(|| full.to_path_buf());
+        }
+        let want = name.trim().to_lowercase();
+        let own = self.dirs.iter().find(|(d, _)| d.to_string_lossy() == dir).and_then(|(_, files)| pick(files, &want));
+        self.follow(own.or_else(|| self.named(name))?)
+    }
+
+    fn metric(&self, group: &str, name: &str) -> String {
+        let get = |g: &str| self.metrics.iter().find_map(|m| m.get(g, name));
+        get(group).or_else(|| get("NoteDisplay")).unwrap_or("").to_string()
+    }
+}
+
+/// The skin's Lua, ready to ask; None when it has none or it fails.
+fn run_lua(dirs: &[SkinDir]) -> Option<crate::noteskin_lua::SkinLua> {
+    let scripts: Vec<PathBuf> = dirs.iter().rev().map(|d| d.dir.join("NoteSkin.lua")).filter(|p| p.is_file()).collect();
+    let files = LuaFiles {
+        dirs: dirs.iter().map(|d| (d.dir.clone(), d.files.clone())).collect(),
+        metrics: dirs.iter().filter_map(|d| crate::config::ini::Ini::load(&d.dir.join("metrics.ini")).ok()).collect(),
+    };
+    crate::noteskin_lua::SkinLua::new(files, &scripts)
+        .map_err(|e| eprintln!("noteskin {}: {e}", dirs.first().map(|d| d.dir.display().to_string()).unwrap_or_default()))
+        .ok()
 }
 
 impl Resolver {
@@ -240,10 +336,17 @@ impl Resolver {
     }
 
     fn spec(&self, found: (PathBuf, u32, u32, bool), element: &str) -> SpriteSpec {
-        let (path, cols, rows, _) = found;
+        let (path, cols, rows, doubleres) = found;
         let key = element.replace(' ', "").to_lowercase();
-        let spacing = self.color_spacing_y.get(&key).copied().unwrap_or(0.0);
-        SpriteSpec { path, cols, rows, color_spacing_y: spacing }
+        let mut spacing = self.color_spacing_y.get(&key).copied().unwrap_or(0.0);
+        if spacing > 0.0 {
+            // the metric counts in Etterna's texture, padded to a power of two
+            if let Some((_, h)) = crate::osk::pic_size(&path) {
+                spacing *= h.next_power_of_two() as f32 / h.max(1) as f32;
+            }
+        }
+        let units = frame_units(&path, cols, rows, doubleres);
+        SpriteSpec { path, cols, rows, color_spacing_y: spacing, units }
     }
 }
 
@@ -308,7 +411,8 @@ fn table_f(t: &Option<BTreeMap<String, LuaValue>>, k: &str) -> Option<f32> {
 impl NoteSkinSpec {
     /// `skin_dir` is NoteSkins/<game>/<name>; `buttons` the game buttons
     /// (Left Down Up Right for dance-single).
-    pub fn load(skin_dir: &Path, buttons: &[&str]) -> Self {
+    /// `reverse`: notes fall (some skins draw other heads then).
+    pub fn load(skin_dir: &Path, buttons: &[&str], reverse: bool) -> Self {
         let game_dir = skin_dir.parent().map(Path::to_path_buf).unwrap_or_default();
         let root = game_dir.parent().map(Path::to_path_buf).unwrap_or_default();
         // NoteSkinManager's chain: the skin, then each [Global]
@@ -376,7 +480,28 @@ impl NoteSkinSpec {
             .or_else(|| lua::scan_string_table(&skin_lua, ".RedirTable"));
         let has_rotate_table = rotate.is_some();
 
+        let script = run_lua(&dirs);
         let resolver = Resolver { dirs, color_spacing_y };
+        // what the Lua draws for the first of `elements` with a picture; a
+        // part without one is blank, None: it couldn't say
+        let drawn = |button: &str, elements: &[&str]| -> Option<Part> {
+            let script = script.as_ref()?;
+            let mut blank = None;
+            for el in elements {
+                let Ok(d) = script.part(button, el, reverse) else { continue };
+                let key = el.replace(" Active", "");
+                let mut pics = d.pictures.into_iter().map(|p: PathBuf| {
+                    let (_, c, r, dbl) = split_name(&p);
+                    resolver.spec((p, c, r, dbl), &key)
+                });
+                let part = Part { sprite: pics.next(), overlay: pics.next(), rotation: d.rotation };
+                if part.sprite.is_some() {
+                    return Some(part);
+                }
+                blank = Some(part);
+            }
+            blank
+        };
         let rot_for = |button: &str, part: &str| -> f32 {
             let rotates = match &parts_to_rotate {
                 Some(t) => t.get(part).and_then(|v| v.as_bool()).unwrap_or(false),
@@ -425,19 +550,20 @@ impl NoteSkinSpec {
                 }
                 Part { sprite: None, overlay: None, rotation: rot_for(button, rot_part) }
             };
+            let part = |lua: &[&str], elements: &[&str], rot_part: &str| drawn(button, lua).unwrap_or_else(|| get(elements, rot_part));
             columns.push(ColumnSkin {
-                tap: get(&["Tap Note"], "Tap Note"),
-                receptor: get(&["Receptor"], "Receptor"),
-                hold_head: get(&["Hold Head Active", "Hold Head", "Tap Note"], "Hold Head Active"),
-                hold_body: get(&["Hold Body Active", "Hold Body"], "Hold Body"),
-                hold_cap: get(&["Hold BottomCap Active", "Hold BottomCap"], "Hold BottomCap"),
-                roll_head: get(&["Roll Head Active", "Hold Head Active", "Tap Note"], "Roll Head Active"),
-                roll_body: get(&["Roll Body Active", "Hold Body Active"], "Roll Body"),
-                roll_cap: get(&["Roll BottomCap Active", "Hold BottomCap Active"], "Roll BottomCap"),
-                mine: get(&["Tap Mine"], "Tap Mine"),
-                lift: get(&["Tap Lift"], "Tap Lift"),
-                tap_explosion: get(&["Tap Explosion Dim", "Tap Explosion Bright"], "Tap Explosion Dim"),
-                hold_explosion: get(&["Hold Explosion"], "Hold Explosion"),
+                tap: part(&["Tap Note"], &["Tap Note"], "Tap Note"),
+                receptor: part(&["Receptor"], &["Receptor"], "Receptor"),
+                hold_head: part(&["Hold Head Active"], &["Hold Head Active", "Hold Head", "Tap Note"], "Hold Head Active"),
+                hold_body: part(&["Hold Body Active"], &["Hold Body Active", "Hold Body"], "Hold Body"),
+                hold_cap: part(&["Hold Bottomcap Active"], &["Hold BottomCap Active", "Hold BottomCap"], "Hold BottomCap"),
+                roll_head: part(&["Roll Head Active"], &["Roll Head Active", "Hold Head Active", "Tap Note"], "Roll Head Active"),
+                roll_body: part(&["Roll Body Active"], &["Roll Body Active", "Hold Body Active"], "Roll Body"),
+                roll_cap: part(&["Roll Bottomcap Active"], &["Roll BottomCap Active", "Hold BottomCap Active"], "Roll BottomCap"),
+                mine: part(&["Tap Mine"], &["Tap Mine"], "Tap Mine"),
+                lift: part(&["Tap Lift"], &["Tap Lift"], "Tap Lift"),
+                tap_explosion: part(&["Tap Explosion Dim", "Tap Explosion Bright"], &["Tap Explosion Dim", "Tap Explosion Bright"], "Tap Explosion Dim"),
+                hold_explosion: part(&["Hold Explosion"], &["Hold Explosion"], "Hold Explosion"),
             });
         }
         NoteSkinSpec {
@@ -479,7 +605,7 @@ mod tests {
             if !dir.is_dir() {
                 continue;
             }
-            let spec = NoteSkinSpec::load(&dir, buttons);
+            let spec = NoteSkinSpec::load(&dir, buttons, false);
             for (b, c) in buttons.iter().zip(&spec.columns) {
                 assert!(c.tap.sprite.is_some(), "{game} {b} tap");
             }
@@ -487,6 +613,54 @@ mod tests {
         let t = lua::scan_string_table("ret.RedirTable = {\n Key1 = \"Key\",\n Key4 = X(\"P2\") and \"Space\" or \"Key\",\n}", ".RedirTable").unwrap();
         assert_eq!(t.get("Key4").and_then(|v| v.as_str()), Some("Key"));
     }
+    #[test]
+    fn size_hints() {
+        assert_eq!(frame_units(Path::new("_Left note (res 90x90).png"), 1, 1, false), Some((90.0, 90.0)));
+        assert_eq!(frame_units(Path::new("a 1x8 (res 64x512).png"), 1, 8, false), Some((64.0, 64.0)));
+    }
+
+    /// The skin's Lua picks per-column files, another head in Reverse, and
+    /// leaves parts blank.
+    #[test]
+    fn runs_the_skins_lua() {
+        let base = std::env::temp_dir().join(format!("etterna-rs-ns-{}", std::process::id()));
+        let dir = base.join("dance").join("mine");
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in ["_Left note", "_Left head", "_Left receptor", "_Left pressed", "Left Hold Body Active"] {
+            std::fs::write(dir.join(format!("{f} (res 90x90).png")), b"x").unwrap();
+        }
+        std::fs::write(dir.join("metrics.ini"), "[Global]\nFallbackNoteSkin=common\n").unwrap();
+        let lua = r#"local M = {}
+function M.Load()
+  local b, e = Var "Button", Var "Element"
+  local rev = GAMESTATE:GetPlayerState():GetCurrentPlayerOptions():UsingReverse()
+  if e:find("Explosion") then return Def.Actor {} end
+  if e:find("Head") then return Def.Sprite { Texture = NOTESKIN:GetPath("_" .. b, rev and "head" or "note") } end
+  if e == "Tap Note" then return Def.Sprite { Texture = NOTESKIN:GetPath("_" .. b, "note"), BaseRotationZ = 90 } end
+  if e == "Receptor" then
+    return Def.ActorFrame {
+      Def.Sprite { Texture = NOTESKIN:GetPath("_" .. b, "receptor") },
+      Def.Sprite { Texture = NOTESKIN:GetPath("_" .. b, "pressed"), InitCommand = function(self) self:diffusealpha(0) end },
+      Def.Sprite { Texture = NOTESKIN:GetPath("_" .. b, "head"), InitCommand = function(self) self:visible(false) end },
+    }
+  end
+  return LoadActor(NOTESKIN:GetPath(b, e))
+end
+return M"#;
+        std::fs::write(dir.join("NoteSkin.lua"), lua).unwrap();
+        let name = |s: &Option<SpriteSpec>| s.as_ref().map(|s| split_name(&s.path).0).unwrap_or_default();
+        let s = NoteSkinSpec::load(&dir, &["Left"], true);
+        let c = &s.columns[0];
+        assert_eq!((name(&c.tap.sprite).as_str(), c.tap.rotation), ("_left note", 90.0));
+        assert_eq!(name(&c.hold_head.sprite), "_left head");
+        assert_eq!(name(&c.hold_body.sprite), "left hold body active");
+        assert_eq!((name(&c.receptor.sprite).as_str(), name(&c.receptor.overlay).as_str()), ("_left receptor", "_left pressed"));
+        assert!(c.tap_explosion.sprite.is_none());
+        assert_eq!(c.tap.sprite.as_ref().unwrap().units, Some((90.0, 90.0)));
+        assert_eq!(name(&NoteSkinSpec::load(&dir, &["Left"], false).columns[0].hold_head.sprite), "_left note");
+        std::fs::remove_dir_all(base).ok();
+    }
+
     #[test]
     fn lua_refs() {
         let r = lua_texture_refs("Def.Sprite { Texture = NOTESKIN:GetPath(\"_down\", \"tap note\") }");
