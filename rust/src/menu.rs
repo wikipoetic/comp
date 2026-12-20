@@ -12,6 +12,7 @@ use crate::downloads::{self, DownloadPrefs, Downloader, JobState, PackInfo};
 use crate::game;
 use crate::library::Library;
 use crate::online::{Fetch, Online, OnlineConfig};
+use crate::plugins::{self, Hook, Plugins};
 use crate::ui::{self, alpha, diff_color, diff_short, spaced, Align, Ui, BASE, DIM, FAINT, GOOD, BAD, LINE, SURFACE, SURFACE2, TEXT};
 use anyhow::Result;
 use macroquad::prelude::*;
@@ -47,6 +48,27 @@ enum Screen {
     Import,
     Discord,
     SkinEditor,
+}
+
+impl Screen {
+    /// What plugins know it by.
+    fn name(self) -> &'static str {
+        match self {
+            Screen::Title => "title",
+            Screen::Select => "select",
+            Screen::Downloads => "downloads",
+            Screen::Settings => "settings",
+            Screen::Dans => "dans",
+            Screen::Lookup => "lookup",
+            Screen::Stats => "stats",
+            Screen::Profile => "profile",
+            Screen::Keybinds => "keybinds",
+            Screen::Theme => "theme",
+            Screen::Import => "import",
+            Screen::Discord => "discord",
+            Screen::SkinEditor => "skin",
+        }
+    }
 }
 
 /// comp's nav: label and the screen it opens (None: handled in top_bar)
@@ -162,6 +184,7 @@ struct App {
     /// when the Discord presence was last built (at most twice a second)
     discord_at: f64,
     snow: crate::comp_theme::Snow,
+    plugins: Plugins,
 }
 
 pub fn run(cfg: GameConfig) -> Result<()> {
@@ -251,7 +274,9 @@ async fn main_loop(cfg: GameConfig) -> Result<()> {
         skin_editor: crate::skin_editor::SkinEditor::new(),
         discord_at: -1.0,
         snow: crate::comp_theme::Snow::new(),
+        plugins: Plugins::load(&cfg_for_app),
     };
+    app.set_panel.set_plugins(&app.plugins.list);
     app.build_rows();
     app.search_packs(0);
     loop {
@@ -285,6 +310,7 @@ async fn main_loop(cfg: GameConfig) -> Result<()> {
             Screen::SkinEditor => app.skin_screen(),
         };
         app.discord_tick();
+        app.plugins_tick();
         app.draw_toasts();
         match next {
             Some(None) => break,
@@ -644,6 +670,9 @@ impl App {
                 }
                 _ => {}
             }
+            if matches!(*k, "plugins" | "reset") {
+                self.plugins.apply(&self.cfg);
+            }
             if *k == "reset" {
                 self.current = None;
                 self.build_rows();
@@ -664,6 +693,18 @@ impl App {
             Some("discord") => return Some(Some(Screen::Discord)),
             Some("skin") => return Some(Some(Screen::SkinEditor)),
             Some("upload") => self.upload_all(),
+            Some("plugins-folder") => {
+                let d = plugins::dir(&self.cfg);
+                let opened = std::fs::create_dir_all(&d).and_then(|_| std::process::Command::new("explorer").arg(&d).spawn());
+                if let Err(e) = opened {
+                    self.toast(format!("{}: {e}", d.display()), true);
+                }
+            }
+            Some("plugins-reload") => {
+                self.plugins = Plugins::load(&self.cfg);
+                self.set_panel.set_plugins(&self.plugins.list);
+                self.toast(format!("Plugins found: {}", self.plugins.list.len()), false);
+            }
             Some(other) => self.toast(format!("{other} isn't ported yet"), true),
             None => {}
         }
@@ -1048,8 +1089,9 @@ impl App {
                         let c = self.current.as_ref().unwrap();
                         let ci = c.charts[slot].index;
                         let mut rate = sc.rate;
+                        self.plugins.set_chart(self.selected_facts());
                         crate::discord::set_chart(self.selected_facts());
-                        let r = game::gameplay(&self.cfg, &c.song, ci, &mut rate, false, 0.0, &mut self.ui, &mut self.scores, Some(w), false).await;
+                        let r = game::gameplay(&self.cfg, &c.song, ci, &mut rate, false, 0.0, &mut self.ui, &mut self.scores, &mut self.plugins, Some(w), false).await;
                         clear_input_queue();
                         if let Err(e) = r {
                             self.toast(format!("replay: {e:#}"), true);
@@ -1078,8 +1120,9 @@ impl App {
                         let c = self.current.as_ref().unwrap();
                         let ci = c.charts[slot].index;
                         let mut rate = self.rate;
+                        self.plugins.set_chart(self.selected_facts());
                         crate::discord::set_chart(self.selected_facts());
-                        let r = game::gameplay(&self.cfg, &c.song, ci, &mut rate, self.autoplay, 0.0, &mut self.ui, &mut self.scores, None, self.practice).await;
+                        let r = game::gameplay(&self.cfg, &c.song, ci, &mut rate, self.autoplay, 0.0, &mut self.ui, &mut self.scores, &mut self.plugins, None, self.practice).await;
                         // keys pressed in gameplay must not type into the search
                         clear_input_queue();
                         self.rate = rate;
@@ -1585,6 +1628,34 @@ impl App {
             _ => crate::discord::Info { context: "menu", details: "In the menus".into(), ..Default::default() },
         };
         crate::discord::menu(&self.cfg, &info);
+    }
+
+    /// The plugins' menu hook, and word of those that failed.
+    fn plugins_tick(&mut self) {
+        if self.plugins.wants(Hook::Menu) {
+            let facts = match self.selected_facts() {
+                Some(c) if self.screen == Screen::Select => {
+                    self.plugins.set_chart(Some(c));
+                    self.plugins.chart(self.rate)
+                }
+                _ => Vec::new(),
+            };
+            let mut facts: plugins::Facts = if facts.is_empty() { facts } else { vec![("chart", facts.into())] };
+            facts.extend([
+                ("screen", self.screen.name().into()),
+                ("time", plugins::Val::Num(get_time())),
+                ("rate", self.rate.into()),
+                ("player", self.cfg.profile.display_name.clone().into()),
+            ]);
+            self.plugins.call(Hook::Menu, facts, Some(&mut self.ui));
+        }
+        let news = self.plugins.take_news();
+        if !news.is_empty() {
+            self.set_panel.set_plugins(&self.plugins.list);
+        }
+        for n in news {
+            self.toast(n, true);
+        }
     }
 
     /// DLMAN:UploadAllScores for the port's own scores: each personal best

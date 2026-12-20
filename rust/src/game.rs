@@ -6,6 +6,7 @@ use crate::config::{GameConfig, ScrollSpeed};
 use crate::judge::{self, Tns, Windows};
 use crate::noteskin::{NoteSkinSpec, Part, SpriteSpec};
 use crate::play::{HoldResult, PlayState, Stats};
+use crate::plugins::{Facts, Hook, Plugins};
 use crate::style::Style;
 use anyhow::Result;
 use macroquad::prelude::*;
@@ -629,7 +630,9 @@ pub fn run(args: PlayArgs) -> Result<Option<String>> {
         let mut ui = crate::ui::Ui::new(crate::ui::accent_from_save(&cfg.save_dir));
         ui.set_theme(&cfg);
         let mut scores = crate::scores::ScoreDb::load(&cfg);
-        match gameplay(&cfg, &song, chart, &mut rate, autoplay, start, &mut ui, &mut scores, None, false).await {
+        let mut plugins = Plugins::load(&cfg);
+        plugins.set_chart(Some(crate::discord::ChartFacts::of(&song, chart, &song.charts[chart].chart_key(&song), &[])));
+        match gameplay(&cfg, &song, chart, &mut rate, autoplay, start, &mut ui, &mut scores, &mut plugins, None, false).await {
             Ok(r) => *out2.lock().unwrap() = r,
             Err(e) => eprintln!("error: {e:#}"),
         }
@@ -652,6 +655,7 @@ pub async fn gameplay(
     start: f32,
     ui: &mut crate::ui::Ui,
     scores: &mut crate::scores::ScoreDb,
+    plugins: &mut Plugins,
     watch: Option<Watch>,
     practice: bool,
 ) -> Result<Option<String>> {
@@ -889,7 +893,13 @@ pub async fn gameplay(
                 }
                 if paused_at.is_none() {
                     sess.state.update(t, dt_real);
+                    let judged = sess.hud.seen;
                     sess.hud.update(&sess.state, real, skin.as_ref());
+                    if plugins.wants(Hook::Judge) {
+                        for ev in &sess.state.events[judged.min(sess.state.events.len())..] {
+                            plugins.call(Hook::Judge, judge_facts(ev), None);
+                        }
+                    }
                     sess.hud.measures.update(td.beat_at_time(t).0);
                 }
                 if board_mode != 0 && sess.hud.board.is_none() {
@@ -1049,7 +1059,8 @@ pub async fn gameplay(
 
         // Discord: each new play (restart, seek, replay, rate change) and the results
         let on_results = matches!(sess.phase, Phase::Results { .. });
-        if presence != Some((on_results, sess.t0, *rate_io)) {
+        let news = presence != Some((on_results, sess.t0, *rate_io));
+        if news {
             presence = Some((on_results, sess.t0, *rate_io));
             if on_results {
                 let wife = sess.saved.as_ref().filter(|s| s.error.is_none()).map(|_| sess.state.stats.wife_percent());
@@ -1064,6 +1075,23 @@ pub async fn gameplay(
                 };
                 let length = (sess.state.last_time - sess.music_t0) / *rate_io;
                 crate::discord::playing(cfg, *rate_io, prefix, sess.t0.elapsed().as_secs_f32(), length);
+            }
+        }
+
+        let kind = if watching.is_some() {
+            "replay"
+        } else if practice.is_some() {
+            "practice"
+        } else if autoplay {
+            "autoplay"
+        } else {
+            "play"
+        };
+        if news {
+            let h = if on_results { Hook::Finish } else { Hook::Start };
+            if plugins.wants(h) {
+                let facts = play_facts(&sess, plugins.chart(*rate_io), cfg, *rate_io, t, kind);
+                plugins.call(h, facts, None);
             }
         }
 
@@ -1094,6 +1122,10 @@ pub async fn gameplay(
                 None
             };
             draw_results(ui, song, chart, rate, &sess.state, cfg, gave_up, autoplay, mode, sess.saved.as_ref(), scores.pb_at(&chartkey, rate), judge::JUDGES[sess.view_judge].0, &chartkey);
+            if plugins.wants(Hook::Results) {
+                let facts = play_facts(&sess, plugins.chart(rate), cfg, rate, t, kind);
+                plugins.call(Hook::Results, facts, Some(&mut *ui));
+            }
             next_frame().await;
             continue;
         }
@@ -1307,10 +1339,57 @@ pub async fn gameplay(
                 draw_frame_paused(ui);
             }
         }
+        if plugins.wants(Hook::Play) {
+            let facts = play_facts(&sess, plugins.chart(rate), cfg, rate, t, kind);
+            plugins.call(Hook::Play, facts, Some(&mut *ui));
+        }
 
         next_frame().await;
     }
     Ok(last_summary)
+}
+
+/// Judgments as plugins know them, in Tns order.
+const JUDGMENTS: [&str; 7] = ["marvelous", "perfect", "great", "good", "bad", "miss", "mine"];
+
+/// What plugins are told about a play or its results.
+fn play_facts(sess: &Session, chart: Facts, cfg: &GameConfig, rate: f32, t: f32, kind: &'static str) -> Facts {
+    let (st, s) = (&sess.state, &sess.state.stats);
+    let (results, gave_up) = match sess.phase {
+        Phase::Playing => (false, false),
+        Phase::Results { gave_up } => (true, gave_up),
+    };
+    // the whole chart once it's over, the notes so far before that
+    let wife = if results { s.wife_percent() } else { s.current_percent() };
+    let judgments: Facts = JUDGMENTS.iter().zip(s.tns).map(|(k, n)| (*k, n.into())).collect();
+    vec![
+        ("chart", chart.into()),
+        ("kind", kind.into()),
+        ("player", cfg.profile.display_name.as_str().into()),
+        ("rate", rate.into()),
+        ("time", (t / rate).into()),
+        ("first", (st.first_time / rate).into()),
+        ("last", (st.last_time / rate).into()),
+        ("wife", (wife * 100.0).into()),
+        ("grade", judge::grade(wife, cfg.prefs.use_mid_grades).1.into()),
+        ("combo", s.combo.into()),
+        ("max_combo", s.max_combo.into()),
+        ("judgments", judgments.into()),
+        ("held", s.held.into()),
+        ("dropped", (s.let_go + s.missed_hold).into()),
+        ("life", sess.hud.life.into()),
+        ("nps", (sess.hud.taps.len() as u32).into()),
+        ("gave_up", gave_up.into()),
+    ]
+}
+
+fn judge_facts(ev: &crate::play::JudgeEvent) -> Facts {
+    let mut f: Facts = vec![("column", (ev.col as u32 + 1).into()), ("judgment", JUDGMENTS[ev.tns.index()].into())];
+    // a miss has no timing
+    if ev.tns < Tns::Miss {
+        f.push(("offset", (ev.offset * 1000.0).into()));
+    }
+    f
 }
 
 /// What a frame of practice input asks for.

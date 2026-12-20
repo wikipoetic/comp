@@ -6,8 +6,10 @@
 //! (config/overrides.rs); presets live in config/presets.rs.
 
 use crate::config::{presets, GameConfig, Modifiers, ScrollSpeed};
+use crate::plugins::{self, Plugin};
 use crate::ui::{alpha, hex, Ui};
 use macroquad::prelude::*;
+use std::borrow::Cow;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
@@ -43,7 +45,7 @@ enum Kind {
 
 pub struct Opt {
     title: String,
-    explain: &'static str,
+    explain: Cow<'static, str>,
     /// what to tell the menu when this changes
     pub key: &'static str,
     kind: Kind,
@@ -87,7 +89,8 @@ pub struct Out {
     pub close: bool,
     /// A screen or mode a button asks for: "practice", "customize",
     /// "keybinds", "colorconfig", "assets", "calibrate", "testinput",
-    /// "theme", "discord", "lookup", "import-etterna", "import-maps", "upload".
+    /// "theme", "discord", "lookup", "import-etterna", "import-maps", "upload",
+    /// "plugins-folder", "plugins-reload".
     pub open: Option<&'static str>,
 }
 
@@ -114,15 +117,15 @@ fn opt(title: &str, explain: &'static str, key: &'static str, value: Get, change
 }
 
 fn opt_msg(title: &str, explain: &'static str, key: &'static str, value: Get, change: impl Fn(&mut GameConfig, i32, bool) -> Option<String> + 'static) -> Opt {
-    Opt { title: title.to_string(), explain, key, kind: Kind::Value(value, Box::new(change)) }
+    Opt { title: title.to_string(), explain: explain.into(), key, kind: Kind::Value(value, Box::new(change)) }
 }
 
 fn button(title: &str, explain: &'static str, key: &'static str, run: impl Fn(&mut GameConfig) -> Option<String> + 'static) -> Opt {
-    Opt { title: title.to_string(), explain, key, kind: Kind::Button(Box::new(run)) }
+    Opt { title: title.to_string(), explain: explain.into(), key, kind: Kind::Button(Box::new(run)) }
 }
 
 fn open_button(title: &str, explain: &'static str, target: &'static str) -> Opt {
-    Opt { title: title.to_string(), explain, key: target, kind: Kind::Open(target) }
+    Opt { title: title.to_string(), explain: explain.into(), key: target, kind: Kind::Open(target) }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -135,7 +138,7 @@ fn prompt(
     check: impl Fn(&GameConfig, &str) -> Result<(), String> + 'static,
     done: impl Fn(&mut GameConfig, &str) -> Option<String> + 'static,
 ) -> Opt {
-    Opt { title: title.to_string(), explain, key, kind: Kind::Prompt(Prompt { ask: Box::new(ask), max, check: Box::new(check), done: Box::new(done) }) }
+    Opt { title: title.to_string(), explain: explain.into(), key, kind: Kind::Prompt(Prompt { ask: Box::new(ask), max, check: Box::new(check), done: Box::new(done) }) }
 }
 
 fn step_choice(n: usize, cur: usize, dir: i32) -> usize {
@@ -349,7 +352,7 @@ fn mod_multi(title: &str, explain: &'static str, choices: &'static [(&'static st
             }),
         })
         .collect();
-    Opt { title: title.to_string(), explain, key: "mods", kind: Kind::Multi(choices) }
+    Opt { title: title.to_string(), explain: explain.into(), key: "mods", kind: Kind::Multi(choices) }
 }
 
 /// SingleChoice over mods: each choice is the set of mods it turns on
@@ -669,6 +672,53 @@ fn comp_appearance() -> Vec<Opt> {
             None
         }),
     ]
+}
+
+const PLUGINS: &str = "Plugins";
+
+/// A switch for each plugin, then its own options.
+fn plugin_options(list: &[Plugin]) -> Vec<Opt> {
+    let mut v = Vec::new();
+    for p in list {
+        let (key, failed) = (plugins::on_key(&p.id), p.error.is_some());
+        let shown = key.clone();
+        let mut o = opt(
+            &p.name,
+            "",
+            "plugins",
+            Box::new(move |c| {
+                let on = c.comp_on(&shown, true);
+                if on && failed { "Stopped (see below)".into() } else { on_off(on) }
+            }),
+            move |c, _, _| {
+                let on = c.comp_on(&key, true);
+                c.set_comp(&key, (!on).to_string());
+            },
+        );
+        o.explain = match &p.error {
+            Some(e) => e.clone(),
+            None if p.explain.is_empty() => "A plugin from the plugins folder.".into(),
+            None => p.explain.clone(),
+        }
+        .into();
+        v.push(o);
+        for po in &p.options {
+            let (id, get, set) = (p.id.clone(), po.clone(), po.clone());
+            let shown = id.clone();
+            let mut o = opt(
+                &format!("  {}", po.title),
+                "",
+                "plugins",
+                Box::new(move |c| get.choices[get.chosen(c, &shown)].label()),
+                move |c, d, _| set.choose(c, &id, step_choice(set.choices.len(), set.chosen(c, &id), d)),
+            );
+            o.explain = po.explain.clone().into();
+            v.push(o);
+        }
+    }
+    v.push(open_button("Open Plugins Folder", "Put a plugin (a .lua file, or a folder with a main.lua) in here, then use Reload Plugins.", "plugins-folder"));
+    v.push(open_button("Reload Plugins", "Read the plugins folder again: new plugins, changed ones, and those that stopped.", "plugins-reload"));
+    v
 }
 
 fn pages() -> Vec<Page> {
@@ -1132,6 +1182,7 @@ fn pages() -> Vec<Page> {
                 Category { title: "comp Song Select", opts: comp_song_select },
                 Category { title: "comp Online", opts: comp_online },
                 Category { title: "comp Extras", opts: comp_extras },
+                Category { title: PLUGINS, opts: plugin_options(&[]) },
             ],
         },
         Page {
@@ -1198,6 +1249,13 @@ impl Settings {
         let pages = pages();
         let n = pages.len();
         Settings { pages, page: 0, open: vec![0; n], cursor: 1, scroll: 0, sub: 0, typing: None, msg: None }
+    }
+
+    /// Show these plugins in their category.
+    pub fn set_plugins(&mut self, list: &[Plugin]) {
+        if let Some(c) = self.pages.iter_mut().flat_map(|p| &mut p.cats).find(|c| c.title == PLUGINS) {
+            c.opts = plugin_options(list);
+        }
     }
 
     fn lines(&self) -> Vec<Line> {
@@ -1556,7 +1614,7 @@ impl Settings {
             rows
         };
         let explain = match lines.get(self.cursor) {
-            Some(Line::Opt(ci, oi)) => page.cats[*ci].opts[*oi].explain,
+            Some(Line::Opt(ci, oi)) => &page.cats[*ci].opts[*oi].explain,
             Some(Line::Cat(_)) => "Enter to open this category.",
             None => "",
         };

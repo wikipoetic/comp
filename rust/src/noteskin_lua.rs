@@ -3,14 +3,13 @@
 //! (`M.Load`, per-column files, other heads in Reverse, blank parts), which
 //! file names alone can't tell. The Lua side is noteskin_prelude.lua.
 
-use mlua::{Function, HookTriggers, Lua, LuaOptions, StdLib, Value, VmState};
+use mlua::{Function, Lua};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 /// Lua steps a skin may take in all; one stuck in a loop fails instead of
 /// hanging the game.
 const MAX_STEPS: u32 = 40_000_000;
-const STEP: u32 = 100_000;
 
 /// What an element draws: its pictures, bottom first (none: blank).
 pub struct Drawn {
@@ -35,20 +34,8 @@ pub struct SkinLua {
 impl SkinLua {
     /// `scripts`: the NoteSkin.lua files, base fallback first.
     pub fn new(files: impl Files + 'static, scripts: &[PathBuf]) -> mlua::Result<Self> {
-        // no io, os or package: a skin only describes its actors
-        let lua = Lua::new_with(StdLib::TABLE | StdLib::STRING | StdLib::MATH, LuaOptions::default())?;
-        let steps = std::cell::Cell::new(0);
-        lua.set_hook(HookTriggers::new().every_nth_instruction(STEP), move |_, _| {
-            steps.set(steps.get() + STEP);
-            if steps.get() > MAX_STEPS {
-                return Err(mlua::Error::runtime("noteskin script runs too long"));
-            }
-            Ok(VmState::Continue)
-        });
+        let (lua, _) = crate::sandbox::new(MAX_STEPS)?;
         let g = lua.globals();
-        for n in ["dofile", "loadfile"] {
-            g.set(n, Value::Nil)?;
-        }
         let files = Rc::new(files);
         let text = |p: Option<PathBuf>| p.map(|p| p.to_string_lossy().into_owned());
         let f = files.clone();

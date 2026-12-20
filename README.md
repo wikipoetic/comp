@@ -1,14 +1,47 @@
-# comp (Rust port)
+<p align="center">
+    <img src="docs/assets/comp_logo_red.webp" alt="comp" width="320">
+</p>
 
-A port of [comp](https://github.com/wikipoetic/comp) (itself a fork of
-[Etterna](https://github.com/etternagame/etterna) 0.75.1) to Rust. It plays
-from an existing comp or Etterna install: songs, noteskins, profiles,
-keymaps and settings are read from the game folder and never written to;
-the port keeps its own data in `%LOCALAPPDATA%\etterna-rs`.
+# comp
 
-## Build and run
+**Website: [homicidal.cc](https://homicidal.cc)**
 
-Needs Rust (https://rustup.rs) and a C++ compiler (MSVC on Windows) for
+comp is a rhythm game for 4K keyboard players: a rewrite in Rust of the comp
+that was a fork of [Etterna](https://github.com/etternagame/etterna) 0.75.1.
+It keeps Etterna's gameplay, scoring (Wife3) and difficulty calculator
+(MinaCalc), and has:
+
+- **Stats and dans**: rating over time, accuracy and timing per column, and an
+  osu!mania 4K dan estimate from your scores.
+- **A look you pick**: colours, gradients, fonts and a Christmas skin.
+- **Skin editor**: note and lane colours, receptor and long note sizes, on
+  comp's skin or a copy of any noteskin you have.
+- **Playfield presets** to save, switch and share.
+- **Map import** from osu!lazer, osu! and Quaver, and pack downloads.
+- **Discord Rich Presence** you design.
+- **[Plugins](docs/plugins/README.md)**: Lua scripts that draw on the menus, a
+  play and its results.
+
+It plays from an existing comp or Etterna install: songs, noteskins, profiles,
+keymaps and settings are read from the game folder and never written to. Its
+own data is in `%LOCALAPPDATA%\etterna-rs`.
+
+It is offline unless you turn on Etterna Online in the settings.
+
+## Not there yet
+
+The rewrite doesn't have all of the C++ version: no multiplayer, favorites,
+playlists or goals, no dragging of playfield elements, no `.bms` or `.ksf`
+files, no background videos, no 3D mods, no joysticks, no installer. Etterna's
+Lua themes don't run in it.
+
+The C++ version is complete, on the
+[`cpp-backup`](https://github.com/wikipoetic/comp/tree/cpp-backup) branch; the
+releases up to 0.6 are built from it.
+
+## Build
+
+Needs [Rust](https://rustup.rs) and a C++ compiler (MSVC on Windows) for
 MinaCalc.
 
     rust\build.bat            release build, 2 jobs
@@ -21,9 +54,17 @@ screen.
 
 ## What's here
 
-- `rust/`: the port.
+- `rust/`: the game.
+- `docs/plugins/`: how to use and write plugins, with an example.
 - `extern/mania-tracker/`: the dan calculator (vendored, MIT).
-- `Themes/comp/Graphics`, `Themes/comp/Skins/Default`, `tools/fonts/inter`:
-  pictures and fonts the port embeds.
+- `Themes/comp/Graphics`, `Themes/comp/Skins/Default`, `tools/fonts`: pictures
+  and fonts built into the game.
 
-See `THIRD_PARTY.md` for licences.
+## Licence and credits
+
+comp is MIT licensed, like Etterna (see [LICENSE](LICENSE)). It is based on
+Etterna by the Etterna contributors, which is based on StepMania. The dan rules
+follow [mania-tracker](https://github.com/aleju03/mania-tracker) (MIT).
+Third-party code and fonts are listed in [THIRD_PARTY.md](THIRD_PARTY.md).
+
+comp is not affiliated with Etterna, Etterna Online, osu! or Discord.
