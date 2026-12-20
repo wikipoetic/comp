@@ -464,18 +464,6 @@ fn languages(cfg: &GameConfig) -> &'static [(String, String)] {
     })
 }
 
-/// THEME:GetSelectableThemeNames.
-fn themes(cfg: &GameConfig) -> &'static [String] {
-    static T: OnceLock<Vec<String>> = OnceLock::new();
-    T.get_or_init(|| {
-        let mut v: Vec<String> = crate::config::list_dirs(&cfg.game_dir.join("Themes")).into_iter().filter(|t| !t.starts_with('_')).collect();
-        if v.is_empty() {
-            v.push("comp".into());
-        }
-        v
-    })
-}
-
 /// A preference picked from a list only known with the config at hand.
 fn pref_dynamic(title: &str, key: &'static str, explain: &'static str, default: &'static str, list: fn(&GameConfig) -> Vec<(String, String)>) -> Opt {
     let cur = move |c: &GameConfig, l: &[(String, String)]| {
@@ -631,10 +619,23 @@ fn preset_options() -> Vec<Opt> {
     ]
 }
 
+/// Which of the built-in looks the game wears (look.rs).
+fn look_option() -> Opt {
+    pref_dynamic(
+        "Theme",
+        "Theme",
+        "comp's own look, or one in the style of Etterna's themes Til Death or Rebirth. Everything comp adds works in each.",
+        "comp",
+        |_| crate::look::LOOKS.iter().map(|l| (l.name.to_string(), l.name.to_string())).collect(),
+    )
+}
+
 fn comp_appearance() -> Vec<Opt> {
     const FONTS: &[(&str, &str)] = &[("Inter", "inter"), ("Manrope · clean", "manrope"), ("Montserrat · bold", "montserrat"), ("Plus Jakarta Sans · bold, clean", "jakarta")];
     const SKINS: &[(&str, &str)] = &[("Default", "Default"), ("Christmas", "Christmas")];
     vec![
+        look_option(),
+        comp_toggle("Theme's Own Colour", crate::look::OWN_COLORS, true, "Til Death and Rebirth: keep the theme's highlight colour. Off: use the colours you picked. comp's theme always uses yours."),
         comp_list("Font", "Font", "The font for every comp screen: Inter, Manrope (clean), Montserrat (bold) or Plus Jakarta Sans (bold and clean). The screen reloads to switch.", "inter", FONTS),
         comp_list("Skin", "Skin", "Christmas: snow falls behind the menus and accents turn white. Your accent colour comes back when you switch to Default.", "Default", SKINS),
         comp_toggle("Snow In Gameplay", "SnowInGameplay", false, "With the Christmas skin, also show snow behind the notefield, dimmed like the song background."),
@@ -953,7 +954,7 @@ fn pages() -> Vec<Page> {
     ];
     let global1 = vec![
         pref_dynamic("Language", "Language", "Modify the game language.", "en", |c| languages(c).to_vec()),
-        pref_dynamic("Theme", "Theme", "Change the overall skin of the game.", "comp", |c| themes(c).iter().map(|t| (t.clone(), t.clone())).collect()),
+        look_option(),
         opt(
             "Display Mode",
             "Change the game display mode. Borderless requires that you select your native fullscreen resolution.",
@@ -1495,7 +1496,7 @@ impl Settings {
         let lines = self.lines();
         let tab_w = PW / self.pages.len() as f32;
         let primary = hex(0xe6e6e8);
-        let secondary = hex(0x9a9aa2);
+        let secondary = ui.color(hex(0x9a9aa2));
         let t = |txt: &str, x: f32, y: f32, z: f32, c: Color, ha: f32, max: Option<f32>| ui.text_px(txt, x * s, y * s, 36.0 * z * s, c, ha, 0.5, max.map(|m| m * s), false) / s;
         ui.rect(PX, PY, PW, PH, alpha(hex(0x0b0b0c), 0.6));
         ui.rect(PX, PY, PW, 88.0, alpha(hex(0x141416), 0.6));

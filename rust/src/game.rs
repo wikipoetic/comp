@@ -1781,7 +1781,7 @@ fn smooth(t: f32) -> f32 {
 }
 
 /// Rebirth colorByMSD: hue 95 - x/40*150 degrees, s 0.9, v 0.9.
-fn color_by_msd(x: f32) -> Color {
+pub fn color_by_msd(x: f32) -> Color {
     let h = (95.0 - x / 40.0 * 150.0).max(-50.0).rem_euclid(360.0) / 60.0;
     let (s, v) = (0.9, 0.9);
     let c = v * s;
@@ -2291,13 +2291,16 @@ fn draw_results(
     let lw = 0.36 * w;
     let (lx, gap) = (28.0, 20.0);
     panel(lx, 120.0, lw, 330.0, "score");
-    ui.large(grade, lx + 24.0, 232.0, 84.0, ui.accent, Align::Left, None);
     // the score in the picked accuracy system (comp_accuracy)
     let (measure, setting) = crate::accuracy::current(judge_index(played.scale) as i32 + 1);
     let acc = crate::accuracy::PlayData::from_stats(s);
     let wife3_view = measure == crate::accuracy::Measure::Wife3;
     let shown = if wife3_view { (pct * 10000.0).floor() / 100.0 } else { (measure.compute(&acc, setting) * 100.0).floor() / 100.0 };
-    ui.large(&format!("{shown:.2}%"), lx + lw - 24.0, 228.0, 56.0, TEXT, Align::Right, None);
+    let score = format!("{shown:.2}%");
+    ui.large(&score, lx + lw - 24.0, 228.0, 56.0, TEXT, Align::Right, None);
+    // long grades (AAAAA) keep clear of it
+    let room = lw - 48.0 - 20.0 - ui.measure(&score, 112.0, false);
+    ui.large(grade, lx + 24.0, 232.0, 84.0, ui.accent, Align::Left, Some(room));
     let judge_label = if !wife3_view {
         format!("{} · {}   ‹ ›", measure.name(), measure.label(setting))
     } else if rejudged {

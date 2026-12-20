@@ -1,7 +1,7 @@
 # Handover
 
 ## Since then
-2026-12-20: this branch became `master` (a merge: the C++ version's history is in it, its code is on `cpp-backup`). Added: plugins (`plugins.rs`, `docs/plugins/`), NoteSkin.lua support, bringing over skins made in comp, comp's other fonts. The notes below are from before that.
+2026-12-20: this branch became `master` (a merge: the C++ version's history is in it, its code is on `cpp-backup`). Added: plugins (`plugins.rs`, `docs/plugins/`), NoteSkin.lua support, bringing over skins made in comp, comp's other fonts, and looks in the style of Til Death and Rebirth (`look.rs`: each look's colours, as a map from comp's, applied in `Ui`'s drawing functions, so drawing that bypasses `Ui` needs `ui.color()`; `looks.rs`: their title screen, top bar and wheel rows; picked with the Theme preference). The notes below are from before that.
 
 ## Last request
 2026-12-19: "customisation is big, mods eh, fix things, find things". Earlier the same day: Rust port pushed to origin/rust-port (only that branch; the user said leave other branches alone). origin/master's 13 commits still NOT merged. Then: "delete all the trash we don't need in the port and commit it": done and committed (not pushed).

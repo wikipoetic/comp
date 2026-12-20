@@ -214,6 +214,7 @@ pub fn preset_name(cfg: &GameConfig) -> String {
 /// The player chose a theme: it now wins over a skin's accent.
 fn saved(cfg: &mut GameConfig) {
     cfg.set_comp("Theme.Chosen", "true");
+    cfg.set_comp(crate::look::OWN_COLORS, "false");
     if let Some(first) = hexes(cfg).into_iter().next() {
         cfg.set_comp("AccentColor", first);
     }
@@ -251,6 +252,7 @@ pub fn set_speed(cfg: &mut GameConfig, s: f32) {
 pub fn set_accent(cfg: &mut GameConfig, h: &str) {
     let h = h.to_uppercase();
     cfg.set_comp("AccentColor", h.clone());
+    cfg.set_comp(crate::look::OWN_COLORS, "false");
     cfg.set_comp("Theme.Colors", h[..7.min(h.len())].to_string());
     cfg.set_comp("Theme.Mode", "solid");
     cfg.set_comp("Theme.Preset", "");

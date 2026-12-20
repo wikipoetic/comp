@@ -19,6 +19,8 @@ mod import_screen;
 mod judge;
 mod keybinds;
 mod library;
+mod look;
+mod looks;
 mod lookup;
 mod lua;
 mod menu;

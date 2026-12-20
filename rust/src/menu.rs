@@ -11,6 +11,8 @@ use crate::config::{GameConfig, Profile};
 use crate::downloads::{self, DownloadPrefs, Downloader, JobState, PackInfo};
 use crate::game;
 use crate::library::Library;
+use crate::look::Kind;
+use crate::looks;
 use crate::online::{Fetch, Online, OnlineConfig};
 use crate::plugins::{self, Hook, Plugins};
 use crate::ui::{self, alpha, diff_color, diff_short, spaced, Align, Ui, BASE, DIM, FAINT, GOOD, BAD, LINE, SURFACE, SURFACE2, TEXT};
@@ -30,8 +32,6 @@ fn is_shown(shown: &[&str], steps_type: &str) -> bool {
 const TOP: f32 = 110.0;
 const PAD: f32 = 28.0;
 const ITEM_H: f32 = 84.0;
-const NAV_X: f32 = 258.0;
-const NAV_W: f32 = 118.0;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Screen {
@@ -290,7 +290,7 @@ async fn main_loop(cfg: GameConfig) -> Result<()> {
         // library get rated (gameplay runs inside select, so menus only)
         app.stats.ensure(&app.cfg, &app.scores, &app.lib);
         app.dans.tick(&app.lib, app.stats.data());
-        clear_background(BASE);
+        clear_background(app.ui.color(BASE));
         // the skin's snow, above the background and below every panel
         if crate::comp_theme::snow_on(&app.cfg, false) {
             app.snow.draw(1.0);
@@ -448,11 +448,11 @@ impl App {
     fn top_bar(&mut self, active: Screen) -> Next {
         let w = self.ui.w();
         let mut next = None;
-        // tabs keep to the room left of the profile card
-        let nav_w = NAV_W.min((w - PAD - 430.0 - 12.0 - NAV_X) / NAV.len() as f32);
+        let nav = looks::nav_box(&self.ui, NAV.len(), TOP);
+        let nav_w = nav.w;
         for (i, (label, _)) in NAV.iter().enumerate() {
-            let x = NAV_X + i as f32 * nav_w;
-            if !self.ui.clicked(x, 0.0, nav_w, TOP) {
+            let x = nav.x + i as f32 * nav_w;
+            if !self.ui.clicked(x, nav.y, nav_w, nav.h) {
                 continue;
             }
             match NAV[i].1 {
@@ -474,22 +474,39 @@ impl App {
         let avatar = self.cfg.profile.avatar.clone().and_then(|p| self.ui.images.get(&p));
 
         let ui = &self.ui;
-        ui.rect(0.0, 0.0, w, TOP, alpha(SURFACE, 0.97));
-        ui.rect(0.0, TOP - 1.0, w, 1.0, LINE);
-        ui.image(&ui.logo, PAD, 55.0 - 29.0, 58.0, 58.0, WHITE);
-        ui.large("comp", 98.0, 55.0, 30.0, ui.accent, Align::Left, None);
         let (status, on) = match &self.online.state.lock().unwrap().session {
             Some(s) => (format!("online · {}", s.username), true),
             None if self.online.cfg().enabled => ("online · not logged in".to_string(), false),
             None => ("offline".to_string(), false),
         };
-        ui.text_ex(&status, 100.0, 85.0, 12.0, if on { TEXT } else { DIM }, Align::Left, Some(150.0), false);
+        let comp = ui.look.kind == Kind::Comp;
+        if comp {
+            ui.rect(0.0, 0.0, w, TOP, alpha(SURFACE, 0.97));
+            ui.rect(0.0, TOP - 1.0, w, 1.0, LINE);
+            ui.image(&ui.logo, PAD, 55.0 - 29.0, 58.0, 58.0, WHITE);
+            ui.large("comp", 98.0, 55.0, 30.0, ui.accent, Align::Left, None);
+            ui.text_ex(&status, 100.0, 85.0, 12.0, if on { TEXT } else { DIM }, Align::Left, Some(150.0), false);
+        } else {
+            let title = match active {
+                Screen::Select => "Select Music",
+                a => NAV.iter().find(|n| n.1 == Some(a)).map_or("comp", |n| n.0),
+            };
+            let (name, rating) = self.player();
+            looks::bar(ui, title, &looks::Player { name: &name, rating: &rating, status: &status, profile: &self.cfg.profile, avatar: avatar.as_ref() }, TOP);
+        }
         for (i, (label, s)) in NAV.iter().enumerate() {
-            let x = NAV_X + i as f32 * nav_w;
+            let x = nav.x + i as f32 * nav_w;
             let on = match s {
                 Some(s) => *s == active && !(self.search_typing && active == Screen::Select),
                 None => *label == "Search" && self.search_typing && active == Screen::Select,
             };
+            if !comp {
+                looks::tab(ui, label, &nav, i, on);
+                if *label == "Downloads" && self.dl.active() > 0 {
+                    ui.text_ex(&format!("{}", self.dl.active()), x + nav_w - 12.0, nav.y + nav.h / 2.0 - 8.0, 12.0, ui.accent, Align::Center, None, false);
+                }
+                continue;
+            }
             let hot = on || ui.hover(x, 0.0, nav_w, TOP);
             ui.text_ex(label, x + nav_w / 2.0, 55.0, 17.0, if hot { TEXT } else { DIM }, Align::Center, Some(nav_w - 8.0), false);
             if on {
@@ -499,8 +516,22 @@ impl App {
                 ui.text_ex(&format!("{}", self.dl.active()), x + nav_w - 14.0, 38.0, 12.0, ui.accent, Align::Center, None, false);
             }
         }
-        self.profile_card(w - PAD - 430.0, 8.0, 430.0, 94.0, avatar.as_ref());
+        if comp {
+            self.profile_card(w - PAD - 430.0, 8.0, 430.0, 94.0, avatar.as_ref());
+        }
         next
+    }
+
+    /// The player's name and rating: the online ones while logged in.
+    fn player(&self) -> (String, String) {
+        let p = &self.cfg.profile;
+        let own = format!("{:.2}", p.player_rating.unwrap_or(0.0));
+        let st = self.online.state.lock().unwrap();
+        match (&st.session, &st.user) {
+            (Some(_), Fetch::Done(Some(u))) => (u.username.clone(), format!("#{}   {:.2}", u.ranks[0], u.ratings[0])),
+            (Some(s), _) => (s.username.clone(), own),
+            _ => (p.display_name.clone(), own),
+        }
     }
 
     /// COMP.profile.cardActor in its small form.
@@ -516,13 +547,7 @@ impl App {
             None => ui.rect(x + pad, y + pad, av, av, SURFACE2),
         }
         let p = &self.cfg.profile;
-        let st = self.online.state.lock().unwrap();
-        let (name, rating) = match (&st.session, &st.user) {
-            (Some(_), Fetch::Done(Some(u))) => (u.username.clone(), format!("#{}   {:.2}", u.ranks[0], u.ratings[0])),
-            (Some(s), _) => (s.username.clone(), format!("{:.2}", p.player_rating.unwrap_or(0.0))),
-            _ => (p.display_name.clone(), format!("{:.2}", p.player_rating.unwrap_or(0.0))),
-        };
-        drop(st);
+        let (name, rating) = self.player();
         let ny = y + pad + 0.09 * h;
         let rw = ui.measure(&rating, 0.2 * h, false);
         ui.text_ex(&rating, x + w - pad, ny, 0.2 * h, ui.accent, Align::Right, None, false);
@@ -547,13 +572,11 @@ impl App {
         let panel_w = (w * 0.34).max(360.0);
         let margin = h * 0.06;
         let logo = h * 0.13;
-        let sx = margin + 14.0;
-        let sy = h * 0.40;
-        let sep = 60.0;
+        let looks::TitleBox { x: sx, y: sy, step: sep, right } = looks::title_box(&self.ui);
         let mut ok = self.ok_pressed();
         for i in 0..n {
             let y = sy + i as f32 * sep;
-            if self.ui.hover(sx - 14.0, y - 17.0, panel_w - sx - margin * 0.5 + 14.0, 34.0) {
+            if self.ui.hover(sx - 14.0, y - 17.0, right - sx + 14.0, 34.0) {
                 if (mouse_delta_position().length()) > 0.0 {
                     self.title_sel = i;
                 }
@@ -566,31 +589,36 @@ impl App {
         let avatars: Vec<Option<Texture2D>> = self.profiles.iter().map(|p| p.avatar.clone()).collect::<Vec<_>>().iter().map(|a| a.as_ref().and_then(|p| self.ui.images.get(p))).collect();
 
         let ui = &self.ui;
-        ui.rect(0.0, 0.0, w, h, BASE);
-        // left panel
-        ui.rect(0.0, 0.0, panel_w, h, alpha(SURFACE, 0.92));
-        ui.rect(panel_w - 2.0, 0.0, 2.0, h, alpha(ui.accent, 0.85));
-        ui.image(&ui.logo, margin, margin, logo, logo, WHITE);
-        // Menu Bold zoom 1.1 / Menu Normal zoom 0.42, in Rebirth's 720 space
-        ui.text_ex("comp", margin + logo + margin * 0.4, margin + logo * 0.42, 1.1 * 48.0 * 1.5, ui::hex(0xe6e6e8), Align::Left, None, true);
-        ui.text_ex("4K stats and dans, offline", margin + logo + margin * 0.4, margin + logo * 0.78, 0.42 * 48.0 * 1.5, ui::hex(0x9a9aa2), Align::Left, Some(panel_w - logo - margin * 2.0), false);
-        ui.text_ex(
-            &format!("comp v{COMP_VERSION} (Rust port)  ·  based on Etterna {}", crate::online::CLIENT_VERSION),
-            margin,
-            h - margin * 0.6 - 12.0,
-            0.36 * 48.0 * 1.5,
-            ui::hex(0x9a9aa2),
-            Align::Left,
-            Some(panel_w - margin * 2.0),
-            false,
-        );
-        // highlight + choices
-        let hy = sy + self.title_sel as f32 * sep;
-        ui.rect(sx - 14.0, hy - 17.0, panel_w - sx - margin * 0.5 + 14.0, 34.0, alpha(ui::hex(0xe6e6e8), 0.06));
-        ui.rect(sx - 14.0, hy - 17.0, 4.0, 34.0, ui.accent);
-        for (i, item) in ITEMS.iter().enumerate() {
-            let c = if i == self.title_sel { ui::hex(0xe6e6e8) } else { ui::hex(0x9a9aa2) };
-            ui.text_ex(item, sx, sy + i as f32 * sep, 0.5 * 48.0 * 1.5, c, Align::Left, None, false);
+        let version = format!("comp v{COMP_VERSION} (Rust port)  ·  based on Etterna {}", crate::online::CLIENT_VERSION);
+        if ui.look.kind != Kind::Comp {
+            looks::title(ui, self.title_sel, &ITEMS, &version);
+        } else {
+            ui.rect(0.0, 0.0, w, h, BASE);
+            // left panel
+            ui.rect(0.0, 0.0, panel_w, h, alpha(SURFACE, 0.92));
+            ui.rect(panel_w - 2.0, 0.0, 2.0, h, alpha(ui.accent, 0.85));
+            ui.image(&ui.logo, margin, margin, logo, logo, WHITE);
+            // Menu Bold zoom 1.1 / Menu Normal zoom 0.42, in Rebirth's 720 space
+            ui.text_ex("comp", margin + logo + margin * 0.4, margin + logo * 0.42, 1.1 * 48.0 * 1.5, ui::hex(0xe6e6e8), Align::Left, None, true);
+            ui.text_ex("4K stats and dans, offline", margin + logo + margin * 0.4, margin + logo * 0.78, 0.42 * 48.0 * 1.5, ui::hex(0x9a9aa2), Align::Left, Some(panel_w - logo - margin * 2.0), false);
+            ui.text_ex(
+                &version,
+                margin,
+                h - margin * 0.6 - 12.0,
+                0.36 * 48.0 * 1.5,
+                ui::hex(0x9a9aa2),
+                Align::Left,
+                Some(panel_w - margin * 2.0),
+                false,
+            );
+            // highlight + choices
+            let hy = sy + self.title_sel as f32 * sep;
+            ui.rect(sx - 14.0, hy - 17.0, panel_w - sx - margin * 0.5 + 14.0, 34.0, alpha(ui::hex(0xe6e6e8), 0.06));
+            ui.rect(sx - 14.0, hy - 17.0, 4.0, 34.0, ui.accent);
+            for (i, item) in ITEMS.iter().enumerate() {
+                let c = if i == self.title_sel { ui::hex(0xe6e6e8) } else { ui::hex(0x9a9aa2) };
+                ui.text_ex(item, sx, sy + i as f32 * sep, 0.5 * 48.0 * 1.5, c, Align::Left, None, false);
+            }
         }
 
         // profiles (Rebirth's profileSelect, comp colours)
@@ -656,7 +684,12 @@ impl App {
         let out = self.set_panel.frame(&self.ui, &mut self.cfg, up, down, left, right, ok, back);
         for k in &out.changed {
             match *k {
-                "AccentColor" | "reset" | "Skin" | "Font" | "ChristmasInDecember" => self.ui.set_theme(&self.cfg),
+                // a theme comes with its own colour, until the player picks one
+                "Theme" => {
+                    self.cfg.set_comp(crate::look::OWN_COLORS, "true");
+                    self.ui.set_theme(&self.cfg);
+                }
+                "AccentColor" | "reset" | "Skin" | "Font" | "ChristmasInDecember" | crate::look::OWN_COLORS => self.ui.set_theme(&self.cfg),
                 "CompOnlineEnabled" => {
                     self.online = Online::new(OnlineConfig::from_cfg(&self.cfg));
                     self.online.start();
@@ -895,6 +928,28 @@ impl App {
 
     // ------------------------------------------------------------ song select
 
+    /// The wheel's left edge and width. Til Death has it on the right, but
+    /// the settings panel covers that side.
+    fn wheel_box(&self) -> (f32, f32) {
+        let w = self.ui.w();
+        match self.ui.look.kind {
+            Kind::Comp => (PAD, 0.43 * w),
+            Kind::TilDeath if self.screen == Screen::Select => (0.57 * w, 0.43 * w),
+            Kind::TilDeath => (0.0, 0.43 * w),
+            Kind::Rebirth => (0.0, 0.46 * w),
+        }
+    }
+
+    /// The song panel's left edge and width.
+    fn panel_box(&self) -> (f32, f32) {
+        let w = self.ui.w();
+        match self.ui.look.kind {
+            Kind::Comp => (PAD + 0.43 * w + 24.0, 0.57 * w - 24.0 - 2.0 * PAD),
+            Kind::TilDeath => (PAD, 0.57 * w - 8.0 - 2.0 * PAD),
+            Kind::Rebirth => (0.46 * w + 24.0, 0.54 * w - 24.0),
+        }
+    }
+
     async fn select(&mut self) -> Result<Next> {
         let km = self.cfg.keymap.clone();
         let ctrl = ctrl();
@@ -938,7 +993,9 @@ impl App {
         let n = self.rows.len().max(1);
         let mut moved = false;
         let wheel_y = mouse_wheel().1;
-        let over_wheel = mouse_position().0 / self.ui.s < PAD + 0.43 * self.ui.w() + 24.0;
+        let (wheel_x, wheel_w) = self.wheel_box();
+        let mx = mouse_position().0 / self.ui.s;
+        let over_wheel = mx >= wheel_x - PAD && mx < wheel_x + wheel_w + 24.0;
         if (nav(&k_left, KeyCode::Left) && !ctrl) || (wheel_y > 0.0 && over_wheel) {
             self.cursor = (self.cursor + n - 1) % n;
             moved = true;
@@ -971,8 +1028,7 @@ impl App {
             self.ok_pressed()
         };
         let cy = TOP + (1080.0 - TOP) / 2.0 - ITEM_H;
-        let wheel_w = 0.43 * self.ui.w();
-        if is_mouse_button_pressed(MouseButton::Left) && self.ui.hover(PAD, TOP, wheel_w, 1080.0 - TOP) {
+        if is_mouse_button_pressed(MouseButton::Left) && self.ui.hover(wheel_x, TOP, wheel_w, 1080.0 - TOP) {
             let (_, my) = mouse_position();
             let d = ((my / self.ui.s - cy) / ITEM_H).round() as i64;
             let idx = self.cursor as i64 + d;
@@ -1145,18 +1201,18 @@ impl App {
         let badges = self.dan_badges();
 
         if let Some(t) = &bg {
-            self.ui.image_cover(t, 0.0, 0.0, self.ui.w(), 1080.0, alpha(WHITE, 0.16));
+            self.ui.image_cover(t, 0.0, 0.0, self.ui.w(), 1080.0, alpha(WHITE, self.ui.look.background));
         }
         self.draw_wheel(&banners, &badges);
         self.draw_song_panel(banner.as_ref(), &badges);
         let next = self.top_bar(Screen::Select);
         if !self.search.is_empty() {
             let ui = &self.ui;
-            let w = 0.43 * ui.w();
-            ui.rect(PAD, TOP + 12.0, w, 40.0, alpha(SURFACE2, 0.97));
-            ui.rect(PAD, TOP + 12.0, 4.0, 40.0, ui.accent);
-            ui.text_ex(&format!("search  ·  {}{}", self.search, if self.search_typing { "_" } else { "" }), PAD + 18.0, TOP + 32.0, 16.0, TEXT, Align::Left, Some(w - 140.0), false);
-            ui.text_ex(&format!("{} songs", self.rows.len()), PAD + w - 14.0, TOP + 32.0, 13.0, DIM, Align::Right, None, false);
+            let (x, w) = self.wheel_box();
+            ui.rect(x, TOP + 12.0, w, 40.0, alpha(SURFACE2, 0.97));
+            ui.rect(x, TOP + 12.0, 4.0, 40.0, ui.accent);
+            ui.text_ex(&format!("search  ·  {}{}", self.search, if self.search_typing { "_" } else { "" }), x + 18.0, TOP + 32.0, 16.0, TEXT, Align::Left, Some(w - 140.0), false);
+            ui.text_ex(&format!("{} songs", self.rows.len()), x + w - 14.0, TOP + 32.0, 13.0, DIM, Align::Right, None, false);
         }
         Ok(next)
     }
@@ -1202,13 +1258,61 @@ impl App {
         want.into_iter().filter_map(|p| self.ui.images.get(&p).map(|t| (p, t))).collect()
     }
 
+    /// WHEELDATA:GetFolderAverageDifficulty: the songs' hardest MSD, averaged.
+    fn pack_average(&self, pi: usize, shown: &[&str]) -> Option<f32> {
+        let mut sum = (0.0f32, 0u32);
+        for &si in &self.lib.by_pack[pi] {
+            if let Some(Ok(m)) = &self.lib.songs[si].meta {
+                let top = m.charts.iter().filter(|c| is_shown(shown, &c.steps_type)).map(|c| c.msd_at(1.0, 0)).fold(0.0f32, f32::max);
+                if top > 0.0 {
+                    sum = (sum.0 + top, sum.1 + 1);
+                }
+            }
+        }
+        (sum.1 > 0).then(|| sum.0 / sum.1 as f32)
+    }
+
+    /// A wheel row for the looks that draw their own.
+    fn row_item<'a>(&'a self, row: Row, current: bool, banners: &'a std::collections::HashMap<usize, Texture2D>, badges: &'a std::collections::HashMap<PathBuf, Texture2D>, shown: &[&str]) -> looks::Item<'a> {
+        let mut it = looks::Item { current, ..Default::default() };
+        match row {
+            Row::Pack(pi) => {
+                let count = self.lib.by_pack[pi].iter().filter(|&&si| self.lib.visible(si, shown)).count();
+                it.title = &self.lib.packs[pi];
+                it.sub = format!("{count} Songs");
+                it.msd = self.pack_average(pi, shown);
+                it.pack = true;
+            }
+            Row::Song(si) => {
+                let e = &self.lib.songs[si];
+                it.title = e.title();
+                it.sub = e.artist().to_string();
+                it.banner = banners.get(&si);
+                let Some(Ok(m)) = &e.meta else { return it };
+                let Some(c) = self.pref_chart(m) else { return it };
+                let dan = self.dans.chart(&c.key, self.rate);
+                it.badge = dan.as_ref().and_then(|cd| badges.get(&self.dans.badge(cd)));
+                it.chart = Some(match &dan {
+                    Some(cd) => (crate::dans::name(cd), TEXT),
+                    None => (diff_short(&c.difficulty).to_string(), diff_color(&c.difficulty)),
+                });
+                it.msd = (!c.msd.is_empty()).then(|| c.msd_at(self.rate, 0));
+                it.grade = self.song_grade(m);
+            }
+        }
+        it
+    }
+
     fn draw_wheel(&self, banners: &std::collections::HashMap<usize, Texture2D>, badges: &std::collections::HashMap<PathBuf, Texture2D>) {
         let shown = self.cfg.shown_steps_types();
         let ui = &self.ui;
-        let wheel_w = 0.43 * ui.w();
-        let cx = PAD + wheel_w / 2.0;
+        let (left, wheel_w) = self.wheel_box();
+        let cx = left + wheel_w / 2.0;
+        let own_rows = ui.look.kind != Kind::Comp;
+        if own_rows {
+            looks::wheel_back(ui, left, wheel_w, TOP);
+        }
         let cy = TOP + (1080.0 - TOP) / 2.0 - ITEM_H;
-        let left = cx - wheel_w / 2.0;
         let base = self.wheel_pos.round() as i64;
         for d in -8i64..=8 {
             let idx = base + d;
@@ -1226,24 +1330,18 @@ impl App {
             }
             let current = idx as usize == self.cursor;
             match self.rows[idx as usize] {
+                row if own_rows => {
+                    let item = self.row_item(row, current, banners, badges, &shown);
+                    looks::row(ui, &item, looks::RowBox { x: left, w: wheel_w, y, h: ITEM_H, a });
+                }
                 Row::Pack(pi) => {
                     ui.rect(left, y - 39.0, wheel_w, 78.0, if current { alpha(ui.accent, 0.16 * a) } else { alpha(SURFACE2, 0.95 * a) });
                     ui.rect(left, y - 39.0, 4.0, 78.0, alpha(if current { ui.accent } else { FAINT }, a));
                     let count = self.lib.by_pack[pi].iter().filter(|&&si| self.lib.visible(si, &shown)).count();
                     ui.text_ex(&self.lib.packs[pi], cx - 384.8 * wheel_w / 825.6, y - 12.0, 21.0, alpha(TEXT, a), Align::Left, Some(wheel_w * 0.7), false);
                     ui.text_ex(&format!("{count} songs"), cx - 384.8 * wheel_w / 825.6, y + 18.0, 15.0, alpha(DIM, a), Align::Left, None, false);
-                    // WHEELDATA:GetFolderAverageDifficulty: the songs' hardest MSD, averaged
-                    let mut sum = (0.0f32, 0u32);
-                    for &si in &self.lib.by_pack[pi] {
-                        if let Some(Ok(m)) = &self.lib.songs[si].meta {
-                            let top = m.charts.iter().filter(|c| is_shown(&shown, &c.steps_type)).map(|c| c.msd_at(1.0, 0)).fold(0.0f32, f32::max);
-                            if top > 0.0 {
-                                sum = (sum.0 + top, sum.1 + 1);
-                            }
-                        }
-                    }
-                    if sum.1 > 0 && self.open_pack != Some(pi) {
-                        ui.text_ex(&format!("{:.1} avg", sum.0 / sum.1 as f32), left + wheel_w - 18.0, y, 18.0, alpha(ui.accent, a), Align::Right, None, false);
+                    if let Some(avg) = self.pack_average(pi, &shown).filter(|_| self.open_pack != Some(pi)) {
+                        ui.text_ex(&format!("{avg:.1} avg"), left + wheel_w - 18.0, y, 18.0, alpha(ui.accent, a), Align::Right, None, false);
                     }
                     if self.open_pack == Some(pi) {
                         ui.text_ex("open", left + wheel_w - 18.0, y, 18.0, alpha(ui.accent, a), Align::Right, None, false);
@@ -1292,22 +1390,29 @@ impl App {
             }
         }
         if self.rows.is_empty() {
-            ui.text_ex(if self.lib.loading() { "loading songs…" } else { "no songs match" }, PAD + 24.0, cy, 19.0, DIM, Align::Left, None, false);
+            ui.text_ex(if self.lib.loading() { "loading songs…" } else { "no songs match" }, left + 24.0, cy, 19.0, DIM, Align::Left, None, false);
         }
     }
 
     fn draw_song_panel(&self, banner: Option<&Texture2D>, badges: &std::collections::HashMap<PathBuf, Texture2D>) {
         let shown = self.cfg.shown_steps_types();
         let ui = &self.ui;
-        let w = ui.w();
-        let wheel_w = 0.43 * w;
-        let px = PAD + wheel_w + 24.0;
-        let pw = w - px - PAD;
+        let (px, pw) = self.panel_box();
         let py = TOP + PAD;
         let ph = 1080.0 - TOP - 2.0 * PAD;
         let inner = pw - 48.0;
-        ui.rect(px, py, pw, ph, alpha(SURFACE, 0.94));
-        ui.rect(px, py, 48.0, 3.0, ui.accent);
+        let back = alpha(SURFACE, ui.look.panel);
+        match ui.look.kind {
+            Kind::Comp => {
+                ui.rect(px, py, pw, ph, back);
+                ui.rect(px, py, 48.0, 3.0, ui.accent);
+            }
+            Kind::TilDeath => {
+                ui.rect(px, py, pw, ph, back);
+                ui.rect(px, py, 8.0, ph, LINE);
+            }
+            Kind::Rebirth => ui.rect(px, TOP, pw, 1080.0 - TOP, back),
+        }
         let x = px + 24.0;
         let footer = |hint: &str| ui.text_ex(hint, x, py + 892.0, 13.0, FAINT, Align::Left, Some(inner), false);
 
@@ -1378,7 +1483,7 @@ impl App {
             let hot = ui.hover(cx, chip_y, chip_w, chip_h);
             ui.rect(cx, chip_y, chip_w, chip_h, if on { alpha(ui.accent, 0.18) } else if hot { alpha(SURFACE2, 0.7) } else { SURFACE2 });
             ui.rect(cx, chip_y, chip_w, 3.0, diff_color(&chart.difficulty));
-            ui.text_ex(&format!("{:.2}", crate::library::msd_at(&info.msd, r, 0)), cx + 10.0, chip_y + 20.0, 17.0, TEXT, Align::Left, None, false);
+            ui.text_ex(&format!("{:.2}", crate::library::msd_at(&info.msd, r, 0)), cx + 10.0, chip_y + 20.0, 17.0, ui.msd_color(crate::library::msd_at(&info.msd, r, 0)), Align::Left, None, false);
             let mut label = diff_short(&chart.difficulty).to_string();
             if let Some(st) = crate::style::Style::for_steps_type(&chart.steps_type).filter(|st| st.keymode != "4K") {
                 label = format!("{label} {}", st.keymode);
@@ -1403,7 +1508,7 @@ impl App {
         let msd_of = |ss: usize| ch.map(|ch| crate::library::msd_at(&ch.msd, r, ss)).unwrap_or(0.0);
         if let Some(ch) = ch {
             let msd = msd_of(0);
-            ui.large(&format!("{msd:.2}"), x, big_y + 42.0, 40.0, TEXT, Align::Left, None);
+            ui.large(&format!("{msd:.2}"), x, big_y + 42.0, 40.0, ui.msd_color(msd), Align::Left, None);
             let top = (1..8).max_by(|&a, &b| msd_of(a).total_cmp(&msd_of(b))).unwrap_or(1);
             if !ch.msd.is_empty() {
                 ui.text_ex(&format!("top skill: {}", SKILLS[top - 1]), x, big_y + 80.0, 14.0, DIM, Align::Left, None, false);
@@ -1503,7 +1608,7 @@ impl App {
                 let (bx, by) = (x + col * (col_w + 24.0), sk_y + row * 36.0);
                 let v = msd_of(i + 1);
                 ui.text_ex(name, bx, by, 14.0, DIM, Align::Left, None, false);
-                ui.text_ex(&format!("{v:.2}"), bx + col_w, by, 14.0, TEXT, Align::Right, None, false);
+                ui.text_ex(&format!("{v:.2}"), bx + col_w, by, 14.0, ui.msd_color(v), Align::Right, None, false);
                 ui.rect(bx, by + 11.0, col_w, 4.0, SURFACE2);
                 ui.rect(bx, by + 11.0, col_w * (v / (msd * 1.15).max(1.0)).clamp(0.0, 1.0), 4.0, ui.accent);
             }

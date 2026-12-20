@@ -7,6 +7,7 @@
 //! `large = true` doubles it (the 48px font with the same z()). Fonts are
 //! Inter Medium / SemiBold, the TTFs comp's bitmap fonts are made from.
 
+use crate::look::Look;
 use macroquad::prelude::*;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -133,6 +134,8 @@ pub struct Ui {
     pub accent: Color,
     /// comp's theme: accent-coloured things follow its gradient or pulse
     pub theme: crate::comp_theme::Theme,
+    /// what comp's colours and layout turn into
+    pub look: &'static Look,
     /// px per 1080p unit
     pub s: f32,
     pub images: ImageCache,
@@ -163,12 +166,16 @@ impl Ui {
         let logo = Texture2D::from_file_with_format(LOGO, Some(ImageFormat::Png));
         logo.set_filter(FilterMode::Linear);
         let theme = crate::comp_theme::Theme { colors: vec![accent], ..Default::default() };
-        Ui { regular, bold, chosen: None, logo, accent, theme, s: 1.0, images: ImageCache::new(), fallback: std::cell::OnceCell::new() }
+        Ui { regular, bold, chosen: None, logo, accent, theme, look: &crate::look::LOOKS[0], s: 1.0, images: ImageCache::new(), fallback: std::cell::OnceCell::new() }
     }
 
     /// Use comp's theme (and skin) from the settings.
     pub fn set_theme(&mut self, cfg: &crate::config::GameConfig) {
-        self.theme = crate::comp_theme::Theme::from_cfg(cfg);
+        self.look = Look::from_cfg(cfg);
+        self.theme = match self.look.accent_for(cfg) {
+            Some(c) => crate::comp_theme::Theme { colors: vec![c], ..Default::default() },
+            None => crate::comp_theme::Theme::from_cfg(cfg),
+        };
         self.accent = self.theme.accent();
         let key = cfg.comp_str("Font").unwrap_or_default();
         if self.chosen.as_ref().map(|c| c.0.key) != Some(key.as_str()) {
@@ -184,6 +191,21 @@ impl Ui {
         }
         let k = self.theme.color_for(x_px / screen_width().max(1.0), get_time());
         Some(Color { a: c.a, ..k })
+    }
+
+    /// What one of comp's colours is in the player's look. Only needed for
+    /// drawing that doesn't go through this struct.
+    pub fn color(&self, c: Color) -> Color {
+        self.look.color(c)
+    }
+
+    /// A difficulty number's colour: by how hard it is, in looks that do that.
+    pub fn msd_color(&self, msd: f32) -> Color {
+        if self.look.msd_colors {
+            crate::game::color_by_msd(msd)
+        } else {
+            TEXT
+        }
     }
 
     /// Call once per frame.
@@ -204,12 +226,12 @@ impl Ui {
         let (x, y, w, h) = (x * self.s, y * self.s, w * self.s, h * self.s);
         match (self.painted(c, x), self.painted(c, x + w)) {
             (Some(c0), Some(c1)) => gradient_rect(x, y, w, h, c0, c1),
-            _ => draw_rectangle(x, y, w, h, c),
+            _ => draw_rectangle(x, y, w, h, self.color(c)),
         }
     }
 
     pub fn rect_lines(&self, x: f32, y: f32, w: f32, h: f32, t: f32, c: Color) {
-        draw_rectangle_lines(x * self.s, y * self.s, w * self.s, h * self.s, t * self.s, c);
+        draw_rectangle_lines(x * self.s, y * self.s, w * self.s, h * self.s, t * self.s, self.color(c));
     }
 
     /// The font to draw `t` with and its size factor: the player's, Inter,
@@ -253,7 +275,7 @@ impl Ui {
         if t.is_empty() {
             return;
         }
-        let color = self.painted(color, x * self.s).unwrap_or(color);
+        let color = self.painted(color, x * self.s).unwrap_or_else(|| self.color(color));
         let mut p = self.params(t, size, bold, color);
         let mut w = self.measure(t, size, bold);
         if let Some(m) = max {
@@ -288,7 +310,7 @@ impl Ui {
         if t.is_empty() || size < 1.0 {
             return 0.0;
         }
-        let color = self.painted(color, x).unwrap_or(color);
+        let color = self.painted(color, x).unwrap_or_else(|| self.color(color));
         let (font, scale) = self.font_for(t, bold);
         let fs = (size * scale).round().clamp(4.0, 400.0) as u16;
         let d = measure_text(t, Some(font), fs, 1.0);

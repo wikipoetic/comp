@@ -66,7 +66,7 @@ pub fn radar(ui: &Ui, cx: f32, cy: f32, r: f32, labels: &[&str], values: &[Optio
     let line = 1.5f32.max(1.0) * s;
     for k in 1..=4 {
         let f = k as f32 / 4.0;
-        let c = alpha(LINE, if k == 4 { 1.0 } else { 0.7 });
+        let c = alpha(ui.color(LINE), if k == 4 { 1.0 } else { 0.7 });
         for i in 0..n {
             let (a, b) = (at(i, f), at((i + 1) % n, f));
             draw_line(a.0, a.1, b.0, b.1, line, c);
@@ -74,7 +74,7 @@ pub fn radar(ui: &Ui, cx: f32, cy: f32, r: f32, labels: &[&str], values: &[Optio
     }
     for i in 0..n {
         let p = at(i, 1.0);
-        draw_line(cx * s, cy * s, p.0, p.1, line, alpha(LINE, 0.7));
+        draw_line(cx * s, cy * s, p.0, p.1, line, alpha(ui.color(LINE), 0.7));
     }
     let max = (values.iter().flatten().fold(0.0f32, |a, &b| a.max(b)) * 1.1).max(1e-9);
     let pts: Vec<(f32, f32)> = (0..n).map(|i| at(i, (values.get(i).copied().flatten().unwrap_or(0.0) / max).clamp(0.0, 1.0))).collect();
@@ -89,7 +89,7 @@ pub fn radar(ui: &Ui, cx: f32, cy: f32, r: f32, labels: &[&str], values: &[Optio
     }
     let d = 3.0 * s;
     for (i, p) in pts.iter().enumerate() {
-        draw_rectangle(p.0 - d, p.1 - d, d * 2.0, d * 2.0, if weakest == Some(i) { BAD } else { ui.accent });
+        draw_rectangle(p.0 - d, p.1 - d, d * 2.0, d * 2.0, if weakest == Some(i) { ui.color(BAD) } else { ui.accent });
     }
     // labels just outside the web, aligned away from the centre
     for (i, label) in labels.iter().enumerate() {

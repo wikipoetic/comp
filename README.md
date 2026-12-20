@@ -28,12 +28,20 @@ own data is in `%LOCALAPPDATA%\etterna-rs`.
 
 It is offline unless you turn on Etterna Online in the settings.
 
+## Themes
+
+Settings > Presets > comp Appearance > Theme switches between comp's own look
+and ones in the style of Etterna's themes Til Death and Rebirth. They are
+built in: everything comp adds works in each, and the themes' own files aren't
+used. Each comes with its theme's highlight colour; turn off "Theme's Own
+Colour" to keep yours.
+
 ## Not there yet
 
 The rewrite doesn't have all of the C++ version: no multiplayer, favorites,
 playlists or goals, no dragging of playfield elements, no `.bms` or `.ksf`
 files, no background videos, no 3D mods, no joysticks, no installer. Etterna's
-Lua themes don't run in it.
+Lua themes don't run in it (see Themes above).
 
 The C++ version is complete, on the
 [`cpp-backup`](https://github.com/wikipoetic/comp/tree/cpp-backup) branch; the
