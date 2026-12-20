@@ -1,25 +1,33 @@
 //! Plugins: Lua scripts in the install's `plugins` folder that watch the
-//! menus, a play and its results, and draw on top of them. Each one runs in
-//! its own sandbox (sandbox.rs) and can read but never change a play; one
-//! that fails is switched off and says why in the settings. What a plugin
-//! can use is written up in docs/plugins/README.md.
+//! menus, a play and its results, and draw on top of them. They can have a
+//! page in the menus, things to place in Customize Playfield, and files of
+//! their own. Each one runs in its own sandbox (sandbox.rs) and can read but
+//! never change a play; one that fails is switched off and says why in the
+//! settings. What a plugin can use is written up in docs/plugins/README.md.
 //!
 //! A plugin is `plugins/<id>.lua` or `plugins/<id>/main.lua`.
 
 use crate::config::GameConfig;
 use crate::discord::ChartFacts;
+use crate::media::{self, Framing, Place};
 use crate::sandbox;
-use crate::ui::{Align, Ui, BAD, DIM, GOOD, TEXT};
-use macroquad::prelude::{draw_line, Color, WHITE};
+use crate::ui::{Align, Ui, BAD, BASE, DIM, GOOD, LINE, SURFACE, SURFACE2, TEXT};
+use macroquad::prelude::{draw_line, Color};
 use mlua::{Function, IntoLua, Lua, Table, Value};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
+use std::sync::mpsc::{channel, Receiver, TryRecvError};
+use std::time::{Duration, Instant};
 
 /// Lua steps for loading a plugin, and for each call into it.
 const MAX_STEPS: u32 = 5_000_000;
 /// Things one plugin may draw in a frame.
 const MAX_DRAWN: usize = 10_000;
+/// Bytes one plugin may save.
+const MAX_SAVED: usize = 1 << 20;
+/// Saving waits this long, so that dragging something writes one file.
+const SAVE_AFTER: Duration = Duration::from_millis(500);
 
 /// The functions a plugin may have, called with a table of facts.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -36,10 +44,31 @@ pub enum Hook {
     Finish,
     /// every frame of the results
     Results,
+    /// every frame of a play, under the notes
+    Behind,
+    /// every frame of the plugin's own page in the menus
+    Page,
+    /// what Customize Playfield may move
+    Elements,
+    /// the player changed one of those
+    Edit,
+    /// the player picked a file
+    Picked,
 }
 
-const HOOKS: [(Hook, &str); 6] =
-    [(Hook::Menu, "menu"), (Hook::Start, "start"), (Hook::Play, "play"), (Hook::Judge, "judge"), (Hook::Finish, "finish"), (Hook::Results, "results")];
+const HOOKS: [(Hook, &str); 11] = [
+    (Hook::Menu, "menu"),
+    (Hook::Start, "start"),
+    (Hook::Play, "play"),
+    (Hook::Judge, "judge"),
+    (Hook::Finish, "finish"),
+    (Hook::Results, "results"),
+    (Hook::Behind, "behind"),
+    (Hook::Page, "page"),
+    (Hook::Elements, "elements"),
+    (Hook::Edit, "edit"),
+    (Hook::Picked, "picked"),
+];
 
 /// A value handed to Lua.
 #[derive(Clone, Debug, PartialEq)]
@@ -105,7 +134,7 @@ enum Paint {
 }
 
 fn paint(v: &Value) -> mlua::Result<Paint> {
-    let bad = || mlua::Error::runtime("a colour is 0xRRGGBB, \"#RRGGBB\", \"accent\", \"text\", \"dim\", \"good\" or \"bad\"");
+    let bad = || mlua::Error::runtime("a colour is 0xRRGGBB, \"#RRGGBB\", or a theme colour like \"accent\"");
     Ok(Paint::Fixed(match v {
         Value::Nil => TEXT,
         Value::Integer(n) => crate::ui::hex(*n as u32),
@@ -116,6 +145,10 @@ fn paint(v: &Value) -> mlua::Result<Paint> {
             "dim" => DIM,
             "good" => GOOD,
             "bad" => BAD,
+            "base" => BASE,
+            "surface" => SURFACE,
+            "surface2" => SURFACE2,
+            "line" => LINE,
             h => crate::comp_theme::parse_hex(h).ok_or_else(bad)?,
         },
         _ => return Err(bad()),
@@ -129,7 +162,296 @@ enum Drawn {
     Rect { x: f32, y: f32, w: f32, h: f32, paint: Paint, alpha: f32 },
     Line { x: f32, y: f32, x2: f32, y2: f32, thick: f32, paint: Paint, alpha: f32 },
     Text { text: String, x: f32, y: f32, size: f32, paint: Paint, alpha: f32, right: f32, max: Option<f32>, bold: bool },
-    Image { file: PathBuf, x: f32, y: f32, w: f32, h: f32, alpha: f32 },
+    Image { file: PathBuf, at: Place, still: bool, radius: f32, border: f32, edge: Paint, alpha: f32 },
+}
+
+impl Drawn {
+    /// `o` is the alpha, or a table: alpha, fit, still, radius, border,
+    /// border_color.
+    fn image(file: PathBuf, (x, y, w, h): (f32, f32, f32, f32), o: &Value) -> mlua::Result<Drawn> {
+        let mut at = Place { x, y, w, h, fit: false };
+        let (mut still, mut radius, mut border, mut edge, mut alpha) = (false, 0.0, 0.0, Paint::Fixed(TEXT), 1.0);
+        match o {
+            Value::Nil => {}
+            Value::Integer(a) => alpha = *a as f32,
+            Value::Number(a) => alpha = *a as f32,
+            Value::Table(o) => {
+                alpha = o.get::<Option<f32>>("alpha")?.unwrap_or(1.0);
+                at.fit = o.get::<Option<bool>>("fit")?.unwrap_or(false);
+                still = o.get::<Option<bool>>("still")?.unwrap_or(false);
+                radius = o.get::<Option<f32>>("radius")?.unwrap_or(0.0);
+                border = o.get::<Option<f32>>("border")?.unwrap_or(0.0);
+                edge = paint(&o.get("border_color")?)?;
+            }
+            _ => return Err(mlua::Error::runtime("draw.image ends with an alpha or a table")),
+        }
+        Ok(Drawn::Image { file, at, still, radius, border, edge, alpha })
+    }
+}
+
+/// A setting of something in Customize Playfield.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PropKind {
+    Num { value: f32, min: f32, max: f32, step: f32 },
+    On(bool),
+    /// "#RRGGBB"
+    Color(String),
+    Button,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Prop {
+    pub key: String,
+    pub title: String,
+    pub kind: PropKind,
+}
+
+/// Something a plugin lets the player place: its box in 1080p units.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Element {
+    pub id: String,
+    pub name: String,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    /// resizing keeps its shape
+    pub keep: bool,
+    pub props: Vec<Prop>,
+}
+
+impl Prop {
+    fn read(t: &Table) -> mlua::Result<Prop> {
+        let key: String = t.get("key")?;
+        let kind = match t.get::<Value>("value")? {
+            Value::Nil => PropKind::Button,
+            Value::Boolean(b) => PropKind::On(b),
+            Value::String(s) => {
+                let s = s.to_string_lossy();
+                crate::comp_theme::parse_hex(&s).ok_or_else(|| mlua::Error::runtime(format!("{key}: a text value is a colour, \"#RRGGBB\"")))?;
+                PropKind::Color(s.to_uppercase())
+            }
+            v => {
+                let value = Val::of_lua(v).and_then(|v| if let Val::Num(n) = v { Some(n as f32) } else { None });
+                let min = t.get::<Option<f32>>("min")?.unwrap_or(0.0);
+                PropKind::Num {
+                    value: value.ok_or_else(|| mlua::Error::runtime(format!("{key}: a value is a number, a colour or true/false")))?,
+                    min,
+                    max: t.get::<Option<f32>>("max")?.unwrap_or(100.0).max(min),
+                    step: t.get::<Option<f32>>("step")?.filter(|s| *s > 0.0).unwrap_or(1.0),
+                }
+            }
+        };
+        Ok(Prop { title: t.get::<Option<String>>("title")?.unwrap_or_else(|| key.clone()), key, kind })
+    }
+}
+
+impl Element {
+    fn read(t: &Table) -> mlua::Result<Element> {
+        let id: String = t.get("id")?;
+        let props = match t.get::<Option<Table>>("props")? {
+            Some(p) => p.sequence_values::<Table>().map(|p| Prop::read(&p?)).collect::<mlua::Result<_>>()?,
+            None => Vec::new(),
+        };
+        Ok(Element {
+            name: t.get::<Option<String>>("name")?.unwrap_or_else(|| id.clone()),
+            id,
+            x: t.get("x")?,
+            y: t.get("y")?,
+            w: t.get("w")?,
+            h: t.get("h")?,
+            keep: t.get::<Option<bool>>("keep")?.unwrap_or(false),
+            props,
+        })
+    }
+}
+
+fn to_json(v: Value, depth: u32) -> mlua::Result<serde_json::Value> {
+    use serde_json::Value as Json;
+    if depth > 20 {
+        return Err(mlua::Error::runtime("tables too deep to save"));
+    }
+    Ok(match v {
+        Value::Nil => Json::Null,
+        Value::Boolean(b) => b.into(),
+        Value::Integer(n) => (n as i64).into(),
+        Value::Number(n) => n.into(),
+        Value::String(s) => s.to_string_lossy().into(),
+        Value::Table(t) if t.raw_len() > 0 => Json::Array(t.sequence_values::<Value>().map(|v| to_json(v?, depth + 1)).collect::<mlua::Result<_>>()?),
+        Value::Table(t) => Json::Object(t.pairs::<String, Value>().map(|p| p.and_then(|(k, v)| Ok((k, to_json(v, depth + 1)?)))).collect::<mlua::Result<_>>()?),
+        v => return Err(mlua::Error::runtime(format!("a {} can't be saved", v.type_name()))),
+    })
+}
+
+fn of_json(lua: &Lua, v: &serde_json::Value) -> mlua::Result<Value> {
+    use serde_json::Value as Json;
+    match v {
+        Json::Null => Ok(Value::Nil),
+        Json::Bool(b) => b.into_lua(lua),
+        Json::Number(n) => n.as_f64().into_lua(lua),
+        Json::String(s) => s.as_str().into_lua(lua),
+        Json::Array(a) => lua.create_sequence_from(a.iter().map(|v| of_json(lua, v)).collect::<mlua::Result<Vec<_>>>()?)?.into_lua(lua),
+        Json::Object(o) => {
+            let t = lua.create_table()?;
+            for (k, v) in o {
+                t.set(k.as_str(), of_json(lua, v)?)?;
+            }
+            t.into_lua(lua)
+        }
+    }
+}
+
+/// What a plugin keeps in its folder: its saved table and files the player
+/// added.
+struct Files {
+    /// None for a plugin that is a single file
+    home: Option<PathBuf>,
+    /// the dialog is open, or what was picked is being copied
+    picking: RefCell<Option<Receiver<Result<Vec<String>, String>>>>,
+    /// only a page may open the dialog
+    on_page: Cell<bool>,
+    /// not written yet, since
+    unsaved: RefCell<Option<(String, Instant)>>,
+    /// to delete, since
+    gone: RefCell<Vec<(PathBuf, Instant)>>,
+}
+
+impl Files {
+    fn new(home: Option<PathBuf>) -> Files {
+        Files { home, picking: RefCell::default(), on_page: Cell::new(false), unsaved: RefCell::default(), gone: RefCell::default() }
+    }
+
+    fn home(&self) -> mlua::Result<&Path> {
+        self.home.as_deref().ok_or_else(|| mlua::Error::runtime("only a plugin with its own folder (a main.lua) can keep files"))
+    }
+
+    fn save_path(&self) -> mlua::Result<PathBuf> {
+        Ok(self.home()?.join("data.json"))
+    }
+
+    fn write(&self) -> Result<(), String> {
+        let Some((text, _)) = self.unsaved.take() else { return Ok(()) };
+        let p = self.save_path().map_err(|e| short(&e))?;
+        // a crash half way leaves the old one
+        let tmp = p.with_extension("tmp");
+        std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, &p)).map_err(|e| format!("{}: {e}", p.display()))
+    }
+
+    fn list(&self, dir: &str) -> mlua::Result<Vec<String>> {
+        let at = inside(self.home()?, dir)?;
+        let gone = self.gone.borrow();
+        let mut v: Vec<String> = std::fs::read_dir(&at)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.path().is_file() && !gone.iter().any(|g| g.0 == e.path()))
+            .map(|e| format!("{dir}/{}", e.file_name().to_string_lossy()))
+            .collect();
+        v.sort_by_cached_key(|n| n.to_lowercase());
+        Ok(v)
+    }
+
+    fn pick(&self, o: &Table) -> mlua::Result<bool> {
+        if !self.on_page.get() {
+            return Err(mlua::Error::runtime("files.pick only works in the plugin's page"));
+        }
+        let to: String = o.get::<Option<String>>("to")?.unwrap_or_else(|| "files".into());
+        let dir = inside(self.home()?, &to)?;
+        if self.picking.borrow().is_some() {
+            return Ok(false);
+        }
+        let types = o.get::<Option<Vec<String>>>("types")?.unwrap_or_default();
+        let types: Vec<String> = types.iter().map(|t| t.chars().filter(char::is_ascii_alphanumeric).collect()).collect();
+        let ask = crate::files::Ask { title: o.get::<Option<String>>("title")?.unwrap_or_else(|| "Add files".into()), types };
+        let owner = crate::files::owner();
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let copied = crate::files::ask(owner, &ask).map_err(|e| e.to_string()).and_then(|files| {
+                files.iter().map(|f| crate::files::copy_into(f, &dir).map(|n| format!("{to}/{n}")).map_err(|e| format!("{}: {e}", f.display()))).collect()
+            });
+            let _ = tx.send(copied);
+        });
+        self.picking.replace(Some(rx));
+        Ok(true)
+    }
+
+    /// What the dialog brought, once it's closed.
+    fn picked(&self) -> Option<Result<Vec<String>, String>> {
+        let got = self.picking.borrow().as_ref().map(|rx| rx.try_recv())?;
+        let got = match got {
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => Err("the file dialog failed".into()),
+            Ok(r) => r,
+        };
+        self.picking.replace(None);
+        Some(got)
+    }
+}
+
+impl Drop for Files {
+    fn drop(&mut self) {
+        if let Err(e) = self.write() {
+            eprintln!("plugin: {e}");
+        }
+        for (p, _) in self.gone.take() {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+/// `files` (list, pick, remove, size) and `store` (load, save).
+fn file_functions(lua: &Lua, files: &Rc<Files>) -> mlua::Result<()> {
+    let t = lua.create_table()?;
+    let f = files.clone();
+    t.set("list", lua.create_function(move |_, dir: String| f.list(&dir))?)?;
+    let f = files.clone();
+    t.set("pick", lua.create_function(move |_, o: Table| f.pick(&o))?)?;
+    let f = files.clone();
+    t.set(
+        "remove",
+        lua.create_function(move |_, name: String| {
+            let p = inside(f.home()?, &name)?;
+            // its script and what it saved stay
+            if p.parent() == Some(f.home()?) {
+                return Err(mlua::Error::runtime("files.remove only deletes files in a folder of the plugin"));
+            }
+            if p.is_file() {
+                f.gone.borrow_mut().push((p, Instant::now()));
+            }
+            Ok(())
+        })?,
+    )?;
+    let f = files.clone();
+    t.set("size", lua.create_function(move |_, name: String| Ok(media::size(&inside(f.home()?, &name)?).ok().unzip()))?)?;
+    lua.globals().set("files", t)?;
+
+    let t = lua.create_table()?;
+    let f = files.clone();
+    t.set(
+        "load",
+        lua.create_function(move |lua, ()| {
+            let text = std::fs::read_to_string(f.save_path()?).ok();
+            match text.and_then(|t| serde_json::from_str(&t).ok()) {
+                Some(v) => of_json(lua, &v),
+                None => Ok(Value::Nil),
+            }
+        })?,
+    )?;
+    let f = files.clone();
+    t.set(
+        "save",
+        lua.create_function(move |_, t: Table| {
+            f.home()?;
+            let text = to_json(Value::Table(t), 0)?.to_string();
+            if text.len() > MAX_SAVED {
+                return Err(mlua::Error::runtime("too much to save"));
+            }
+            let since = f.unsaved.borrow().as_ref().map_or_else(Instant::now, |u| u.1);
+            f.unsaved.replace(Some((text, since)));
+            Ok(())
+        })?,
+    )?;
+    lua.globals().set("store", t)
 }
 
 type List = Rc<RefCell<Vec<Drawn>>>;
@@ -192,6 +514,7 @@ struct Script {
     steps: sandbox::Steps,
     hooks: [Option<Function>; HOOKS.len()],
     drawn: List,
+    files: Rc<Files>,
 }
 
 pub struct Plugin {
@@ -199,6 +522,8 @@ pub struct Plugin {
     pub name: String,
     pub explain: String,
     pub options: Vec<PlugOption>,
+    /// what its page is called, if it has one
+    pub page: Option<String>,
     /// why it doesn't run
     pub error: Option<String>,
     on: bool,
@@ -220,7 +545,7 @@ fn short(e: &mlua::Error) -> String {
 
 impl Plugin {
     fn load(id: String, file: &Path) -> Plugin {
-        let mut p = Plugin { name: id.clone(), id, explain: String::new(), options: Vec::new(), error: None, on: true, script: None };
+        let mut p = Plugin { name: id.clone(), id, explain: String::new(), options: Vec::new(), page: None, error: None, on: true, script: None };
         match p.start(file) {
             Ok(s) => p.script = Some(s),
             Err(e) => p.error = Some(short(&e)),
@@ -234,6 +559,9 @@ impl Plugin {
         let home = file.parent().unwrap_or(Path::new("")).to_path_buf();
         lua.globals().set("options", lua.create_table()?)?;
         draw_functions(&lua, &drawn, &home)?;
+        let own = file.file_name().is_some_and(|n| n.eq_ignore_ascii_case("main.lua"));
+        let files = Rc::new(Files::new(own.then(|| home.clone())));
+        file_functions(&lua, &files)?;
         // another Lua file of the plugin, run in place
         lua.globals().set(
             "include",
@@ -255,12 +583,19 @@ impl Plugin {
         for (slot, (_, name)) in hooks.iter_mut().zip(HOOKS) {
             *slot = t.get::<Option<Function>>(name)?;
         }
+        if hooks[Hook::Page as usize].is_some() {
+            self.page = Some(t.get::<Option<String>>("page_title")?.unwrap_or_else(|| self.name.clone()));
+        }
         drawn.borrow_mut().clear();
-        Ok(Script { lua, steps, hooks, drawn })
+        Ok(Script { lua, steps, hooks, drawn, files })
+    }
+
+    pub fn running(&self) -> bool {
+        self.on && self.error.is_none()
     }
 
     fn hook(&self, h: Hook) -> Option<(&Script, &Function)> {
-        let s = self.script.as_ref().filter(|_| self.on && self.error.is_none())?;
+        let s = self.script.as_ref().filter(|_| self.running())?;
         Some((s, s.hooks[h as usize].as_ref()?))
     }
 
@@ -327,8 +662,8 @@ fn draw_functions(lua: &Lua, drawn: &List, home: &Path) -> mlua::Result<()> {
     let (l, home) = (drawn.clone(), home.to_path_buf());
     draw.set(
         "image",
-        lua.create_function(move |_, (file, x, y, w, h, a): (String, f32, f32, f32, f32, Option<f32>)| {
-            add(&l, Drawn::Image { file: inside(&home, &file)?, x, y, w, h, alpha: a.unwrap_or(1.0) })
+        lua.create_function(move |_, (file, x, y, w, h, o): (String, f32, f32, f32, f32, Value)| {
+            add(&l, Drawn::image(inside(&home, &file)?, (x, y, w, h), &o)?)
         })?,
     )?;
     lua.globals().set("draw", draw)
@@ -349,10 +684,10 @@ fn show(d: Drawn, ui: &mut Ui) {
             let align = if right == 0.0 { Align::Left } else if right == 1.0 { Align::Right } else { Align::Center };
             ui.text_ex(&text, x, y, size, color(ui, paint, alpha), align, max, bold);
         }
-        Drawn::Image { file, x, y, w, h, alpha } => {
-            if let Some(t) = ui.images.get(&file) {
-                ui.image(&t, x, y, w, h, Color { a: alpha.clamp(0.0, 1.0), ..WHITE });
-            }
+        Drawn::Image { file, at, still, radius, border, edge, alpha } => {
+            let edge = color(ui, edge, 1.0);
+            let f = Framing { radius, border, color: ui.color(edge), alpha: alpha.clamp(0.0, 1.0) };
+            media::draw(ui, &file, at, still, &f);
         }
     }
 }
@@ -401,6 +736,93 @@ impl Plugins {
         }
     }
 
+    /// Once per frame: files the player picked or a plugin deletes, and
+    /// what plugins saved.
+    pub fn tick(&mut self, ui: &mut Ui) {
+        for i in 0..self.list.len() {
+            let Some(files) = self.list[i].script.as_ref().map(|s| s.files.clone()) else { continue };
+            match files.picked() {
+                Some(Ok(names)) => {
+                    for n in names {
+                        self.run::<()>(i, Hook::Picked, n, None);
+                    }
+                }
+                Some(Err(e)) => self.news.push(format!("{}: {e}", self.list[i].name)),
+                None => {}
+            }
+            // a video's decoder may hold on to its file for a moment
+            files.gone.borrow_mut().retain(|(p, since)| {
+                ui.media.forget(p);
+                std::fs::remove_file(p).is_err() && p.exists() && since.elapsed() < Duration::from_secs(5)
+            });
+            let due = files.unsaved.borrow().as_ref().is_some_and(|u| u.1.elapsed() > SAVE_AFTER);
+            if due {
+                if let Err(e) = files.write() {
+                    self.news.push(format!("{}: {e}", self.list[i].name));
+                }
+            }
+        }
+    }
+
+    /// Draw plugin `i`'s page. It may ask for another screen by name.
+    pub fn page(&mut self, i: usize, facts: Facts, ui: &mut Ui) -> Option<String> {
+        let files = self.list.get(i)?.script.as_ref()?.files.clone();
+        files.on_page.set(true);
+        let r = self.run::<Option<String>>(i, Hook::Page, &Val::Table(facts), Some(ui));
+        files.on_page.set(false);
+        r.flatten()
+    }
+
+    /// What every plugin lets the player place, with the plugin's index.
+    pub fn elements(&mut self, w: f32) -> Vec<(usize, Element)> {
+        let facts = Val::Table(vec![("w", w.into()), ("h", 1080.0f32.into())]);
+        let mut all = Vec::new();
+        for i in 0..self.list.len() {
+            let Some(Some(t)) = self.run::<Option<Table>>(i, Hook::Elements, &facts, None) else { continue };
+            let read: mlua::Result<Vec<Element>> = t.sequence_values::<Table>().map(|e| Element::read(&e?)).collect();
+            match read {
+                Ok(v) => all.extend(v.into_iter().map(|e| (i, e))),
+                Err(e) => self.fail(i, &e),
+            }
+        }
+        all
+    }
+
+    /// Tell plugin `i` what the player changed on its element `id`.
+    pub fn edit(&mut self, i: usize, id: &str, changes: Vec<(String, Val)>, w: f32) {
+        let Some(s) = self.list[i].script.as_ref() else { return };
+        let Ok(t) = s.lua.create_table() else { return };
+        for (k, v) in &changes {
+            let _ = t.set(k.as_str(), v);
+        }
+        let facts = Val::Table(vec![("w", w.into()), ("h", 1080.0f32.into())]);
+        self.run::<()>(i, Hook::Edit, (id, t, &facts), None);
+    }
+
+    /// Switch plugin `i` off and say why.
+    fn fail(&mut self, i: usize, e: &mlua::Error) {
+        let p = &mut self.list[i];
+        let e = short(e);
+        eprintln!("plugin {}: {e}", p.id);
+        self.news.push(format!("{} stopped: {e}", p.name));
+        p.error = Some(e);
+    }
+
+    /// Call plugin `i` and draw what it lists. None when it doesn't listen
+    /// or fails.
+    fn run<R: mlua::FromLuaMulti>(&mut self, i: usize, h: Hook, args: impl mlua::IntoLuaMulti, ui: Option<&mut Ui>) -> Option<R> {
+        let (s, f) = self.list[i].hook(h)?;
+        s.steps.reset();
+        let r = f.call::<R>(args);
+        let mut drawn = s.drawn.take();
+        if let Some(ui) = ui {
+            drawn.drain(..).for_each(|d| show(d, ui));
+        }
+        drawn.clear();
+        s.drawn.replace(drawn);
+        r.map_err(|e| self.fail(i, &e)).ok()
+    }
+
     pub fn take_news(&mut self) -> Vec<String> {
         std::mem::take(&mut self.news)
     }
@@ -439,22 +861,8 @@ impl Plugins {
             facts.push(("h", ui.h().into()));
         }
         let facts = Val::Table(facts);
-        for p in &mut self.list {
-            let Some((s, f)) = p.hook(h) else { continue };
-            s.steps.reset();
-            let r = f.call::<()>(&facts);
-            let mut drawn = s.drawn.take();
-            if let Some(ui) = &mut ui {
-                drawn.drain(..).for_each(|d| show(d, ui));
-            }
-            drawn.clear();
-            s.drawn.replace(drawn);
-            if let Err(e) = r {
-                let e = short(&e);
-                eprintln!("plugin {}: {e}", p.id);
-                self.news.push(format!("{} stopped: {e}", p.name));
-                p.error = Some(e);
-            }
+        for i in 0..self.list.len() {
+            self.run::<()>(i, h, &facts, ui.as_deref_mut());
         }
     }
 }
@@ -528,6 +936,49 @@ mod tests {
         f.call::<()>(&Val::Table(vec![("screen", "title".into()), ("w", 1920u32.into()), ("h", 1080u32.into())])).unwrap();
         assert!(matches!(&s.drawn.borrow()[0], Drawn::Text { text, .. } if text == "1 plays, 3 notes, best 93.50%"));
         assert_eq!(all.list[0].error, None);
+    }
+
+    #[test]
+    fn elements_are_placed_and_kept() {
+        let d = std::env::temp_dir().join(format!("comp-plugin-elements-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("media")).unwrap();
+        std::fs::write(d.join("media/b.gif"), "").unwrap();
+        std::fs::write(
+            d.join("main.lua"),
+            "local s = store.load() or { x = 5, files = files.list('media') }
+            return {
+                page_title = 'Pictures', page = function(c) files.remove(s.files[1]) return 'customize' end,
+                elements = function(c) return { { id = 'a', x = s.x, y = 2, w = 3, h = 4, keep = true, props = {
+                    { key = 'on', value = true }, { key = 'color', value = '#ff00aa' }, { key = 'border', title = 'Border', value = 2, max = 9 }, { key = 'go' } } } } end,
+                edit = function(id, t) s.x = t.x store.save(s) end,
+            }",
+        )
+        .unwrap();
+        let mut all = one(Plugin::load("a".into(), &d.join("main.lua")));
+        assert_eq!((&all.list[0].error, all.list[0].page.as_deref()), (&None, Some("Pictures")));
+        let e = all.elements(1920.0).remove(0).1;
+        assert_eq!((e.name.as_str(), e.x, e.keep), ("a", 5.0, true));
+        let kinds: Vec<&PropKind> = e.props.iter().map(|p| &p.kind).collect();
+        assert_eq!(kinds, [&PropKind::On(true), &PropKind::Color("#FF00AA".into()), &PropKind::Num { value: 2.0, min: 0.0, max: 9.0, step: 1.0 }, &PropKind::Button]);
+        all.edit(0, "a", vec![("x".into(), Val::Num(7.5))], 1920.0);
+        assert_eq!(all.list[0].error, None);
+        // dropping it writes what it saved
+        drop(all);
+        let mut all = one(Plugin::load("a".into(), &d.join("main.lua")));
+        assert_eq!(all.elements(1920.0)[0].1.x, 7.5);
+        // a file it removes leaves the list at once, the folder later
+        assert_eq!(all.run::<Option<String>>(0, Hook::Page, (), None).flatten().as_deref(), Some("customize"));
+        assert!(all.list[0].script.as_ref().unwrap().files.list("media").unwrap().is_empty());
+        drop(all);
+        assert!(!d.join("media/b.gif").exists());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn files_stay_in_the_plugins_folder() {
+        for (test, src) in [("pick", "files.pick({})"), ("remove", "files.remove('main.lua')"), ("up", "files.list('..')")] {
+            assert!(plugin(test, &[("main.lua", &format!("{src} return {{}}"))]).error.is_some(), "{test}");
+        }
     }
 
     #[test]

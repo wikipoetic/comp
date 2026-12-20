@@ -587,6 +587,7 @@ dependencies = [
  "sha2",
  "symphonia",
  "ureq",
+ "windows",
  "winresource",
  "zip",
 ]

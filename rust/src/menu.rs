@@ -48,6 +48,9 @@ enum Screen {
     Import,
     Discord,
     SkinEditor,
+    Customize,
+    /// a plugin's page (App::page)
+    Plugin,
 }
 
 impl Screen {
@@ -67,6 +70,8 @@ impl Screen {
             Screen::Import => "import",
             Screen::Discord => "discord",
             Screen::SkinEditor => "skin",
+            Screen::Customize => "customize",
+            Screen::Plugin => "plugin",
         }
     }
 }
@@ -185,6 +190,10 @@ struct App {
     discord_at: f64,
     snow: crate::comp_theme::Snow,
     plugins: Plugins,
+    /// whose page Screen::Plugin shows
+    page: usize,
+    /// where Customize Playfield goes back to
+    customize_from: Screen,
 }
 
 pub fn run(cfg: GameConfig) -> Result<()> {
@@ -232,6 +241,8 @@ async fn main_loop(cfg: GameConfig) -> Result<()> {
             "import" => Screen::Import,
             "discord" => Screen::Discord,
             "skin" => Screen::SkinEditor,
+            "customize" => Screen::Customize,
+            "plugin" => Screen::Plugin,
             _ => Screen::Title,
         },
         search: String::new(),
@@ -275,6 +286,8 @@ async fn main_loop(cfg: GameConfig) -> Result<()> {
         discord_at: -1.0,
         snow: crate::comp_theme::Snow::new(),
         plugins: Plugins::load(&cfg_for_app),
+        page: 0,
+        customize_from: Screen::Settings,
     };
     app.set_panel.set_plugins(&app.plugins.list);
     app.build_rows();
@@ -308,6 +321,8 @@ async fn main_loop(cfg: GameConfig) -> Result<()> {
             Screen::Import => app.import_screen(),
             Screen::Discord => app.discord_screen(),
             Screen::SkinEditor => app.skin_screen(),
+            Screen::Customize => app.customize().await,
+            Screen::Plugin => app.plugin_page(),
         };
         app.discord_tick();
         app.plugins_tick();
@@ -339,7 +354,7 @@ fn pressed(keys: &[KeyCode]) -> bool {
 }
 
 /// Pressed, or held past the repeat delay (one step every 40 ms).
-fn repeat(keys: &[KeyCode]) -> bool {
+pub fn repeat(keys: &[KeyCode]) -> bool {
     use std::cell::RefCell;
     use std::collections::HashMap;
     thread_local!(static HELD: RefCell<HashMap<KeyCode, (f64, f64)>> = RefCell::new(HashMap::new()));
@@ -713,7 +728,15 @@ impl App {
             }
         }
         let next = self.top_bar(Screen::Settings);
+        if let Some(i) = out.page {
+            self.page = i;
+            return Some(Some(Screen::Plugin));
+        }
         match out.open {
+            Some("customize") => {
+                self.customize_from = Screen::Settings;
+                return Some(Some(Screen::Customize));
+            }
             Some("practice") => {
                 self.practice = true;
                 self.toast("Practice mode on: pick a chart", false);
@@ -734,6 +757,8 @@ impl App {
                 }
             }
             Some("plugins-reload") => {
+                // the old ones write what they saved as they go
+                self.plugins = Plugins::default();
                 self.plugins = Plugins::load(&self.cfg);
                 self.set_panel.set_plugins(&self.plugins.list);
                 self.toast(format!("Plugins found: {}", self.plugins.list.len()), false);
@@ -1147,7 +1172,7 @@ impl App {
                         let mut rate = sc.rate;
                         self.plugins.set_chart(self.selected_facts());
                         crate::discord::set_chart(self.selected_facts());
-                        let r = game::gameplay(&self.cfg, &c.song, ci, &mut rate, false, 0.0, &mut self.ui, &mut self.scores, &mut self.plugins, Some(w), false).await;
+                        let r = game::gameplay(&self.cfg, &c.song, ci, &mut rate, false, 0.0, &mut self.ui, &mut self.scores, &mut self.plugins, Some(w), false, None).await;
                         clear_input_queue();
                         if let Err(e) = r {
                             self.toast(format!("replay: {e:#}"), true);
@@ -1178,7 +1203,7 @@ impl App {
                         let mut rate = self.rate;
                         self.plugins.set_chart(self.selected_facts());
                         crate::discord::set_chart(self.selected_facts());
-                        let r = game::gameplay(&self.cfg, &c.song, ci, &mut rate, self.autoplay, 0.0, &mut self.ui, &mut self.scores, &mut self.plugins, None, self.practice).await;
+                        let r = game::gameplay(&self.cfg, &c.song, ci, &mut rate, self.autoplay, 0.0, &mut self.ui, &mut self.scores, &mut self.plugins, None, self.practice, None).await;
                         // keys pressed in gameplay must not type into the search
                         clear_input_queue();
                         self.rate = rate;
@@ -1735,8 +1760,97 @@ impl App {
         crate::discord::menu(&self.cfg, &info);
     }
 
+    /// Customize Playfield, over the selected song or else any that can be
+    /// played.
+    async fn customize(&mut self) -> Next {
+        let back = Some(Some(self.customize_from));
+        let shown = self.cfg.shown_steps_types();
+        let selected = self.chart_slot().and_then(|s| self.current.as_ref().map(|c| (c.dir.clone(), Some(c.charts[s].index))));
+        let dirs = selected.into_iter().chain(self.lib.songs.iter().filter(|e| matches!(&e.meta, Some(Ok(m)) if m.playable(&shown))).map(|e| (e.dir.clone(), None)));
+        let found = dirs.take(20).find_map(|(dir, chart)| {
+            let song = crate::chart::Song::load(&dir).ok()?;
+            let ci = chart.or_else(|| song.charts.iter().position(|c| shown.contains(&c.steps_type.as_str())))?;
+            Some((song, ci))
+        });
+        let Some((song, ci)) = found else {
+            if self.lib.loading() {
+                // the songs are still being read
+                self.ui.text_ex("Loading songs…", self.ui.w() / 2.0, 540.0, 24.0, DIM, Align::Center, None, false);
+                return if self.back_pressed() { back } else { None };
+            }
+            self.toast("Customize Playfield needs a song to play", true);
+            return back;
+        };
+        self.stop_preview();
+        let mut ed = crate::customize::Editor::new(&self.cfg);
+        let mut rate = self.rate;
+        self.plugins.set_chart(self.selected_facts());
+        let r = game::gameplay(&self.cfg, &song, ci, &mut rate, true, 0.0, &mut self.ui, &mut self.scores, &mut self.plugins, None, false, Some(&mut ed)).await;
+        clear_input_queue();
+        self.cfg = ed.cfg;
+        self.preview_until = 0.0;
+        if let Err(e) = r {
+            self.toast(format!("gameplay: {e:#}"), true);
+            return back;
+        }
+        match ed.exit {
+            crate::customize::Exit::Done => back,
+            crate::customize::Exit::Page(i) => {
+                self.page = i;
+                Some(Some(Screen::Plugin))
+            }
+        }
+    }
+
+    /// A plugin's own page, beside the wheel like the settings.
+    fn plugin_page(&mut self) -> Next {
+        use plugins::Val;
+        if !self.plugins.list.get(self.page).is_some_and(|p| p.page.is_some() && p.running()) {
+            return Some(Some(Screen::Settings));
+        }
+        let km = self.cfg.keymap.clone();
+        let held = |base, extra: &[KeyCode]| Val::On(repeat(&self.keys(base, extra)));
+        let keys: plugins::Facts = vec![
+            ("up", held(KeyCode::Up, &km.menu_up)),
+            ("down", held(KeyCode::Down, &km.menu_down)),
+            ("left", held(KeyCode::Left, &km.menu_left)),
+            ("right", held(KeyCode::Right, &km.menu_right)),
+            ("ok", self.ok_pressed().into()),
+            ("delete", is_key_pressed(KeyCode::Delete).into()),
+            ("next", pressed(&km.effect_up).into()),
+            ("previous", pressed(&km.effect_down).into()),
+        ];
+        let (mx, my) = mouse_position();
+        let s = self.ui.s;
+        let mouse: plugins::Facts = vec![
+            ("x", (mx / s).into()),
+            ("y", (my / s).into()),
+            ("pressed", is_mouse_button_pressed(MouseButton::Left).into()),
+            ("down", is_mouse_button_down(MouseButton::Left).into()),
+            ("right", is_mouse_button_pressed(MouseButton::Right).into()),
+            ("wheel", mouse_wheel().1.into()),
+        ];
+        let back = self.back_pressed();
+        let banners = self.wheel_banners();
+        let badges = self.dan_badges();
+        self.draw_wheel(&banners, &badges);
+        let facts = vec![("w", self.ui.w().into()), ("h", 1080.0f32.into()), ("top", TOP.into()), ("time", Val::Num(get_time())), ("keys", keys.into()), ("mouse", mouse.into())];
+        let goes = self.plugins.page(self.page, facts, &mut self.ui);
+        let next = self.top_bar(Screen::Settings);
+        match goes.as_deref() {
+            Some("customize") => {
+                self.customize_from = Screen::Plugin;
+                Some(Some(Screen::Customize))
+            }
+            Some("settings") => Some(Some(Screen::Settings)),
+            _ if back => Some(Some(Screen::Settings)),
+            _ => next,
+        }
+    }
+
     /// The plugins' menu hook, and word of those that failed.
     fn plugins_tick(&mut self) {
+        self.plugins.tick(&mut self.ui);
         if self.plugins.wants(Hook::Menu) {
             let facts = match self.selected_facts() {
                 Some(c) if self.screen == Screen::Select => {

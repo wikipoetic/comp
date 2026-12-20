@@ -176,6 +176,11 @@ impl GameConfig {
         }
     }
 
+    /// Save `overrides` after changing it directly.
+    pub fn save_changes(&mut self) {
+        self.commit();
+    }
+
     /// Change a Preferences.ini [Options] value (kept in the port's settings).
     pub fn set_pref(&mut self, key: &str, value: impl Into<String>) {
         self.overrides.prefs.insert(key.to_string(), value.into());

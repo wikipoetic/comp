@@ -43,7 +43,8 @@ Settings pages + presets, Dans/Lookup/Stats/Profile tabs, keymodes (`style.rs`),
 - Keybinds: no joystick buttons; Escape can't be bound (cancels).
 - Discord IPC untested against a real client (Discord wasn't running): check presence shows, timers, and that `recv` never blocks the thread.
 - Upstream not ported: new logo/icons/installer (come with the merge).
-- Not ported: customize-playfield drag (next customisation item), favorites/playlists/goals, EO upload, .bms/.ksf loaders, multiplayer, BG videos; beat/popn/ez2 styles; pump whole-bar receptor. ~80% overall.
+- **Customize Playfield** (`customize.rs`, `ETTERNA_RS_SCREEN=customize`): runs `gameplay` on autoplay with an `Editor`; parts are lines in `PARTS`, plugins add theirs (`elements`/`edit`). Saved per keymode in settings.ini. Pictures, GIFs and videos: `media.rs` (Media Foundation); file dialog: `files.rs`.
+- Not ported: favorites/playlists/goals, EO upload, .bms/.ksf loaders, multiplayer, BG videos; beat/popn/ez2 styles; pump whole-bar receptor. ~80% overall.
 
 ## Gotchas
 - Never write into C:\Games\Etterna or comp's Save/Cache; port data lives in `%LOCALAPPDATA%\etterna-rs`. Never touch `extern/` (dan-calc used as path dep). Never print the EO token.

@@ -16,6 +16,8 @@ It keeps Etterna's gameplay, scoring (Wife3) and difficulty calculator
 - **A look you pick**: colours, gradients, fonts and a Christmas skin.
 - **Skin editor**: note and lane colours, receptor and long note sizes, on
   comp's skin or a copy of any noteskin you have.
+- **Customize Playfield**: drag and resize everything on the gameplay screen
+  with the mouse while a song plays.
 - **Playfield presets** to save, switch and share.
 - **Map import** from osu!lazer, osu! and Quaver, and pack downloads.
 - **Discord Rich Presence** you design.
@@ -39,7 +41,7 @@ Colour" to keep yours.
 ## Not there yet
 
 The rewrite doesn't have all of the C++ version: no multiplayer, favorites,
-playlists or goals, no dragging of playfield elements, no `.bms` or `.ksf`
+playlists or goals, no `.bms` or `.ksf`
 files, no background videos, no 3D mods, no joysticks, no installer. Etterna's
 Lua themes don't run in it (see Themes above).
 

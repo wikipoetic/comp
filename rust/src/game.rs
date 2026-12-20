@@ -632,7 +632,7 @@ pub fn run(args: PlayArgs) -> Result<Option<String>> {
         let mut scores = crate::scores::ScoreDb::load(&cfg);
         let mut plugins = Plugins::load(&cfg);
         plugins.set_chart(Some(crate::discord::ChartFacts::of(&song, chart, &song.charts[chart].chart_key(&song), &[])));
-        match gameplay(&cfg, &song, chart, &mut rate, autoplay, start, &mut ui, &mut scores, &mut plugins, None, false).await {
+        match gameplay(&cfg, &song, chart, &mut rate, autoplay, start, &mut ui, &mut scores, &mut plugins, None, false, None).await {
             Ok(r) => *out2.lock().unwrap() = r,
             Err(e) => eprintln!("error: {e:#}"),
         }
@@ -644,7 +644,8 @@ pub fn run(args: PlayArgs) -> Result<Option<String>> {
 /// Gameplay and results inside an open window. Returns when the player
 /// leaves the results (or quits mid-song and leaves those); `rate` keeps
 /// any rate change made on the results screen. The result is the summary
-/// of the last finished play. With `watch` it plays a saved replay back.
+/// of the last finished play. With `watch` it plays a saved replay back;
+/// with `editor` the play only runs to customize the playfield over it.
 #[allow(clippy::too_many_arguments)]
 pub async fn gameplay(
     cfg: &GameConfig,
@@ -658,6 +659,7 @@ pub async fn gameplay(
     plugins: &mut Plugins,
     watch: Option<Watch>,
     practice: bool,
+    mut editor: Option<&mut crate::customize::Editor>,
 ) -> Result<Option<String>> {
     // pack downloads drop to the gameplay speed limit until we return
     struct Flag;
@@ -784,6 +786,10 @@ pub async fn gameplay(
 
     loop {
         ui.begin();
+        plugins.tick(ui);
+        // what is being customized shows at once
+        let edited = editor.as_mut().map(|e| e.live(style.keymode));
+        let cfg = edited.as_deref().unwrap_or(cfg);
         let rate = *rate_io;
         let real = sess.t0.elapsed().as_secs_f32();
         let paused_at = practice.as_ref().and_then(|p| p.paused);
@@ -792,7 +798,7 @@ pub async fn gameplay(
         sess.last_real = real;
 
         // ---- input
-        if any_pressed(&km.restart) {
+        if any_pressed(&km.restart) && editor.is_none() {
             if let Some(p) = practice.as_mut() {
                 p.paused = None;
             }
@@ -801,7 +807,7 @@ pub async fn gameplay(
         }
         match sess.phase {
             Phase::Playing => {
-                if any_pressed(&km.back) {
+                if any_pressed(&km.back) && editor.is_none() {
                     if let Some(a) = audio.as_mut() {
                         a.stop();
                     }
@@ -937,6 +943,10 @@ pub async fn gameplay(
                 }
                 let done = paused_at.is_none()
                     && (sess.state.finished(t) && audio.as_ref().map(|a| a.finished()).unwrap_or(true) || sess.state.finished(t - 3.0 * rate));
+                if done && editor.is_some() {
+                    sess = new_session(&mut audio, rate, None, 0.0)?;
+                    continue;
+                }
                 if done {
                     if let Some(a) = audio.as_mut() {
                         a.stop();
@@ -1059,7 +1069,7 @@ pub async fn gameplay(
 
         // Discord: each new play (restart, seek, replay, rate change) and the results
         let on_results = matches!(sess.phase, Phase::Results { .. });
-        let news = presence != Some((on_results, sess.t0, *rate_io));
+        let news = editor.is_none() && presence != Some((on_results, sess.t0, *rate_io));
         if news {
             presence = Some((on_results, sess.t0, *rate_io));
             if on_results {
@@ -1078,7 +1088,9 @@ pub async fn gameplay(
             }
         }
 
-        let kind = if watching.is_some() {
+        let kind = if editor.is_some() {
+            "customize"
+        } else if watching.is_some() {
             "replay"
         } else if practice.is_some() {
             "practice"
@@ -1128,6 +1140,11 @@ pub async fn gameplay(
             }
             next_frame().await;
             continue;
+        }
+
+        if plugins.wants(Hook::Behind) {
+            let facts = play_facts(&sess, plugins.chart(rate), cfg, rate, t, kind);
+            plugins.call(Hook::Behind, facts, Some(&mut *ui));
         }
 
         let f = Field::new(cfg, style, sw, sh);
@@ -1342,6 +1359,19 @@ pub async fn gameplay(
         if plugins.wants(Hook::Play) {
             let facts = play_facts(&sess, plugins.chart(rate), cfg, rate, t, kind);
             plugins.call(Hook::Play, facts, Some(&mut *ui));
+        }
+        if let Some(ed) = editor.as_mut() {
+            let judgment = hud_assets.judgment.as_ref().map_or((164.0, 40.0), |(t, c, r, dbl)| {
+                let unit = if *dbl { 0.5 } else { 1.0 };
+                (t.width() / *c as f32 * unit, t.height() / *r as f32 * unit)
+            });
+            if let Some(exit) = ed.frame(ui, &f, judgment, plugins) {
+                ed.exit = exit;
+                if let Some(a) = audio.as_mut() {
+                    a.stop();
+                }
+                break;
+            }
         }
 
         next_frame().await;

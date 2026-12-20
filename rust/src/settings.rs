@@ -39,6 +39,8 @@ enum Kind {
     Button(Run),
     /// a screen or mode the menu opens (Out::open)
     Open(&'static str),
+    /// a plugin's page, by the plugin's index
+    Page(usize),
     Multi(Vec<Choice>),
     Prompt(Prompt),
 }
@@ -92,6 +94,8 @@ pub struct Out {
     /// "theme", "discord", "lookup", "import-etterna", "import-maps", "upload",
     /// "plugins-folder", "plugins-reload".
     pub open: Option<&'static str>,
+    /// The plugin whose page a button asks for.
+    pub page: Option<usize>,
 }
 
 // ------------------------------------------------------------------ option builders
@@ -680,7 +684,7 @@ const PLUGINS: &str = "Plugins";
 /// A switch for each plugin, then its own options.
 fn plugin_options(list: &[Plugin]) -> Vec<Opt> {
     let mut v = Vec::new();
-    for p in list {
+    for (i, p) in list.iter().enumerate() {
         let (key, failed) = (plugins::on_key(&p.id), p.error.is_some());
         let shown = key.clone();
         let mut o = opt(
@@ -703,6 +707,9 @@ fn plugin_options(list: &[Plugin]) -> Vec<Opt> {
         }
         .into();
         v.push(o);
+        if let Some(t) = p.page.as_ref().filter(|_| p.error.is_none()) {
+            v.push(Opt { title: format!("  {t}"), explain: format!("Opens the page of {}.", p.name).into(), key: "plugins", kind: Kind::Page(i) });
+        }
         for po in &p.options {
             let (id, get, set) = (p.id.clone(), po.clone(), po.clone());
             let shown = id.clone();
@@ -831,7 +838,7 @@ fn pages() -> Vec<Page> {
             "Toggle failure in Gameplay. Setting Fail Off invalidates scores if a fail would have actually occurred.",
             &[("Immediate", &[]), ("Delayed", &["FailImmediateContinue"]), ("Off", &["FailOff"])],
         ),
-        open_button("Customize Playfield", "Customize Gameplay elements.", "customize"),
+        open_button("Customize Playfield", "Drag and resize everything on the gameplay screen, while the selected song plays by itself.", "customize"),
         open_button("Customize Keybinds", "Customize Keybinds.", "keybinds"),
         open_button("Enter Practice Mode", "Enter Practice Mode", "practice"),
     ];
@@ -1458,6 +1465,7 @@ impl Settings {
                         changed = true;
                     }
                     Kind::Open(target) if activate => out.open = Some(target),
+                    Kind::Page(i) if activate => out.page = Some(*i),
                     Kind::Multi(choices) => {
                         if let Some(i) = clicked_choice {
                             self.sub = i;

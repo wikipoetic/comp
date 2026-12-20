@@ -139,6 +139,7 @@ pub struct Ui {
     /// px per 1080p unit
     pub s: f32,
     pub images: ImageCache,
+    pub media: crate::media::MediaCache,
     /// System font for text Inter has no glyphs for (Japanese titles, ★),
     /// loaded the first time such text is drawn.
     fallback: std::cell::OnceCell<Option<Font>>,
@@ -166,7 +167,7 @@ impl Ui {
         let logo = Texture2D::from_file_with_format(LOGO, Some(ImageFormat::Png));
         logo.set_filter(FilterMode::Linear);
         let theme = crate::comp_theme::Theme { colors: vec![accent], ..Default::default() };
-        Ui { regular, bold, chosen: None, logo, accent, theme, look: &crate::look::LOOKS[0], s: 1.0, images: ImageCache::new(), fallback: std::cell::OnceCell::new() }
+        Ui { regular, bold, chosen: None, logo, accent, theme, look: &crate::look::LOOKS[0], s: 1.0, images: ImageCache::new(), media: crate::media::MediaCache::new(), fallback: std::cell::OnceCell::new() }
     }
 
     /// Use comp's theme (and skin) from the settings.
@@ -212,6 +213,7 @@ impl Ui {
     pub fn begin(&mut self) {
         self.s = screen_height() / 1080.0;
         self.images.poll();
+        self.media.poll();
     }
 
     /// Screen width in 1080p units.
