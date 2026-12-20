@@ -305,7 +305,7 @@ impl Editor {
             .map(|(i, p)| {
                 let (kx, ky) = (format!("{}X", p.id), format!("{}Y", p.id));
                 let (x, y) = (g.th.xy(&kx), g.th.xy(&ky));
-                let at = if p.field { vec2(g.f.cx + g.f.p * x, g.f.cy + g.f.p * y * Self::down(p, g.f)) } else { vec2(g.ox + x * g.tu, y * g.tu) };
+                let at = if p.field { vec2(g.f.cx + g.f.p * x, g.f.cy + g.f.p * y) } else { vec2(g.ox + x * g.tu, y * g.tu) };
                 let b = (p.bounds)(g);
                 let axis = |key: String, title: &str, value: f32, size: f32| {
                     let (min, max) = if p.field { (-size / 2.0, size / 2.0) } else { (0.0, size) };
@@ -339,11 +339,6 @@ impl Editor {
             props: e.props,
         }));
         v
-    }
-
-    /// The notefield's Y counts up the screen with reverse scroll.
-    fn down(p: &Part, f: &Field) -> f32 {
-        if p.id == "NoteField" { f.dir() } else { 1.0 }
     }
 
     /// Change `it` the way the panel names it.
@@ -388,7 +383,7 @@ impl Editor {
                         let p = &PARTS[*i];
                         let unit = if p.field { g.f.p } else { g.tu } / g.ui.s;
                         self.set(&format!("{}X", p.id), d.values[0] + by.x / unit);
-                        self.set(&format!("{}Y", p.id), d.values[1] + by.y / unit * Self::down(p, g.f));
+                        self.set(&format!("{}Y", p.id), d.values[1] + by.y / unit);
                     }
                     Id::Plugin(i, id) => {
                         let to = d.rect.point() + by;
@@ -605,7 +600,7 @@ impl Editor {
                     let p = &PARTS[*i];
                     let (kx, ky) = (format!("{}X", p.id), format!("{}Y", p.id));
                     self.set(&kx, g.th.xy(&kx) + by.x * far);
-                    self.set(&ky, g.th.xy(&ky) + by.y * far * Self::down(p, g.f));
+                    self.set(&ky, g.th.xy(&ky) + by.y * far);
                 }
                 Id::Plugin(i, id) => {
                     let to = it.rect.point() + by * far;

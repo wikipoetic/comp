@@ -119,6 +119,9 @@ pub struct Field {
     pub zw: f32,
     pub zh: f32,
     pub nfx: f32,
+    /// down the screen with either scroll: Rebirth means to turn it around
+    /// with reverse, but never does (_gameplayelements.lua), and players have
+    /// set their hit position by what they see
     pub nfy: f32,
     pub spacing: f32,
     pub reverse: bool,
@@ -144,17 +147,22 @@ impl Field {
             cols: style.cols(),
         }
     }
-    pub fn dir(&self) -> f32 {
-        if self.reverse { -1.0 } else { 1.0 }
-    }
     /// Screen y of an ArrowEffects y_pos (notefield-local, reverse applied).
     pub fn y_at(&self, y_pos: f32) -> f32 {
-        self.cy + self.p * (self.nfy * self.dir() + self.m * self.zh * y_pos)
+        self.cy + self.p * (self.nfy + self.m * self.zh * y_pos)
     }
     /// Screen x of an ArrowEffects x_pos (fXOffset plus the mods' shift).
     pub fn x_at(&self, c: usize, x_pos: f32) -> f32 {
         let col_x = (c as f32 + 1.0 - (self.cols / 2) as f32 - 1.0) * self.spacing;
         self.cx + self.p * (self.nfx + self.m * (col_x + self.zw * x_pos))
+    }
+    /// Left edge and width of the dark lane behind the notes.
+    pub fn board(&self) -> (f32, f32) {
+        let spaced = (self.cols - self.cols % 2) as f32;
+        let w = ((ARROW_SIZE * self.cols as f32 + 20.0) * self.zw + self.spacing * spaced) * self.m * self.p;
+        // the spacing moves an even number of columns half a step to the left
+        let off = if self.cols % 2 == 0 { self.spacing / 2.0 * self.m * self.p } else { 0.0 };
+        (self.cx + self.p * self.nfx - off - w / 2.0, w)
     }
     pub fn arrow_w(&self) -> f32 {
         ARROW_SIZE * self.m * self.zw * self.p
@@ -1167,9 +1175,7 @@ pub async fn gameplay(
 
         // screen filter (Notefield board.lua)
         if theme.screen_filter > 0.0 {
-            let even = if columns % 2 == 0 { 1.0 } else { 0.0 };
-            let w = ((64.0 * columns as f32 + 20.0) * f.zw + f.spacing * even) * f.m * f.p;
-            let x = f.cx + f.p * f.nfx - w / 2.0 - even * f.spacing / 2.0 * f.m * f.p;
+            let (x, w) = f.board();
             draw_rectangle(x, 0.0, w, sh, Color::new(0.0, 0.0, 0.0, theme.screen_filter.clamp(0.0, 1.0)));
         }
 
@@ -2224,9 +2230,8 @@ fn draw_lane_cover(ui: &crate::ui::Ui, theme: &crate::config::profile::ThemePlay
     let cx_nf = if f.cols % 2 == 0 { -f.spacing / 2.0 } else { 0.0 };
     // getNoteFieldHeight: SCREEN_CENTER_Y - ReceptorArrowsYStandard / mini
     let nfh = 240.0 + RECEPTOR_Y / f.m;
-    let rs = f.dir();
     let sx = |x: f32| f.cx + f.p * (f.nfx + f.m * x);
-    let sy = |y: f32| f.cy + f.p * (f.nfy * rs + f.m * y);
+    let sy = |y: f32| f.cy + f.p * (f.nfy + f.m * y);
     // the cover plus the quad past it out to the screen edge
     let (y0, y1) = if flip { (sy(-nfh / 2.0) - 2.0 * f.p * 480.0, sy(-nfh / 2.0 + h)) } else { (sy(nfh / 2.0 - h), sy(nfh / 2.0) + 2.0 * f.p * 480.0) };
     let (x0, x1) = (sx(cx_nf - (width + 20.0) / 2.0), sx(cx_nf + (width + 20.0) / 2.0));
@@ -2496,6 +2501,17 @@ mod tests {
         assert_eq!((p.loop_start, p.loop_end), (Some(9.0), None));
         p.set_region(-1.0);
         assert_eq!(p.loop_start, Some(9.0));
+    }
+
+    /// Measured in the C++ version at 1280x720, downscroll, with a noteskin
+    /// of 90 unit wide pictures.
+    #[test]
+    fn downscroll_field_matches_the_cpp_version() {
+        let f = Field { cx: 640.0, cy: 360.0, p: 1.5, m: 1.0, zw: 1.0, zh: 1.0, nfx: 13.0, nfy: -22.0, spacing: 26.0, reverse: true, cols: 4 };
+        assert_eq!(f.y_at(RECEPTOR_Y), 573.0);
+        assert_eq!(f.board(), (355.0, 570.0));
+        let xs = crate::style::STYLES[0].x;
+        assert_eq!([0, 1, 2, 3].map(|c| f.x_at(c, xs[c])), [437.5, 572.5, 707.5, 842.5]);
     }
 
     #[test]
