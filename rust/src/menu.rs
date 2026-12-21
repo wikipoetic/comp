@@ -257,6 +257,10 @@ struct App {
     page: usize,
     /// where Customize Playfield goes back to
     customize_from: Screen,
+    /// this frame's player dan ("7th+ (7.23)") and the dan badges the
+    /// bars and panels draw (the player's, the selected chart's)
+    frame_dan: Option<(String, PathBuf)>,
+    frame_badges: Badges,
 }
 
 pub fn run(cfg: GameConfig) -> Result<()> {
@@ -374,6 +378,8 @@ async fn main_loop(cfg: GameConfig) -> Result<()> {
         plugins: Plugins::load(&cfg_for_app),
         page: 0,
         customize_from: Screen::Settings,
+        frame_dan: None,
+        frame_badges: Badges::new(),
     };
     app.set_panel.set_plugins(&app.plugins.list);
     app.lang.update(&app.cfg);
@@ -389,7 +395,16 @@ async fn main_loop(cfg: GameConfig) -> Result<()> {
         // comp's system layer: chart dans come in, played charts and the
         // library get rated (gameplay runs inside select, so menus only)
         app.stats.ensure(&app.cfg, &app.scores, &app.lib);
-        app.dans.tick(&app.lib, app.stats.data());
+        let stats = app.stats.data();
+        // Etterna.xml's PlayerRating is only what the game saved last: every
+        // screen shows the one the stats work out from the scores
+        if let Some(r) = stats.as_ref().map(|d| d.rating[0]).filter(|r| *r > 0.0) {
+            if app.cfg.profile.player_rating != Some(r) {
+                app.cfg.profile.player_rating = Some(r);
+            }
+        }
+        app.dans.tick(&app.lib, stats);
+        app.load_frame_badges();
         clear_background(app.ui.color(BASE));
         // the skin's snow, above the background and below every panel
         if crate::comp_theme::snow_on(&app.cfg, false) {
@@ -442,6 +457,7 @@ async fn main_loop(cfg: GameConfig) -> Result<()> {
             None => {}
         }
         crate::ui::check_shot();
+        crate::frame_limit::wait_menu(app.cfg.prefs.frame_limit);
         next_frame().await;
     }
     app.stop_preview();
@@ -608,7 +624,9 @@ impl App {
                 a => NAV.iter().find(|n| n.1 == Some(a)).map_or("comp", |n| n.0),
             };
             let (name, rating) = self.player();
-            looks::bar(ui, title, &looks::Player { name: &name, rating: &rating, status: &status, profile: &self.cfg.profile, avatar: avatar.as_ref(), online: on }, TOP);
+            let (dan, badge) = self.player_dan();
+            let dan = dan.as_deref().map(|d| (d, badge.as_ref()));
+            looks::bar(ui, title, &looks::Player { name: &name, rating: &rating, status: &status, profile: &self.cfg.profile, avatar: avatar.as_ref(), online: on, dan }, TOP);
         }
         for (i, (label, s)) in NAV.iter().enumerate() {
             let x = nav.x + i as f32 * nav_w;
@@ -655,7 +673,9 @@ impl App {
             Screen::Plugin => "Plugin",
             _ => &at,
         };
-        let player = looks::Player { name: &name, rating: &rating, status: &status, profile: &self.cfg.profile, avatar: avatar.as_ref(), online };
+        let (dan, badge) = self.player_dan();
+        let dan = dan.as_deref().map(|d| (d, badge.as_ref()));
+        let player = looks::Player { name: &name, rating: &rating, status: &status, profile: &self.cfg.profile, avatar: avatar.as_ref(), online, dan };
         let f = looks::Frame { section: head, player, judge: &judge, songs: self.lib.songs.len(), results: None, session: get_time() };
         if self.ui.look.kind == Kind::TilDeath {
             let refresh = looks::til_death_frame(&self.ui, &f);
@@ -715,6 +735,31 @@ impl App {
         }
     }
 
+    /// The player's dan and the selected chart's: badges to load this frame.
+    fn load_frame_badges(&mut self) {
+        self.frame_dan = crate::dans::player_mark(&crate::dans::badge_dir(&self.cfg));
+        let mut want: Vec<PathBuf> = self.frame_dan.iter().map(|d| d.1.clone()).collect();
+        if let (Some(c), Some(slot)) = (&self.current, self.chart_slot()) {
+            if let Some(cd) = c.charts.get(slot).and_then(|ch| self.dans.chart(&ch.key, self.rate)) {
+                want.push(self.dans.badge(&cd));
+            }
+        }
+        self.frame_badges.clear();
+        for p in want {
+            if let Some(t) = self.ui.images.get(&p) {
+                self.frame_badges.insert(p, t);
+            }
+        }
+    }
+
+    /// The player's dan ("7th+ (7.23)") and its badge, once there is one.
+    fn player_dan(&self) -> (Option<String>, Option<Texture2D>) {
+        match &self.frame_dan {
+            Some((name, badge)) => (Some(name.clone()), self.frame_badges.get(badge).cloned()),
+            None => (None, None),
+        }
+    }
+
     /// COMP.profile.cardActor in its small form.
     fn profile_card(&self, x: f32, y: f32, w: f32, h: f32, avatar: Option<&Texture2D>) {
         let ui = &self.ui;
@@ -734,7 +779,9 @@ impl App {
         ui.text_ex(&rating, x + w - pad, ny, 0.2 * h, ui.accent, Align::Right, None, false);
         ui.text_ex(&name, x + tx, ny, 0.2 * h, TEXT, Align::Left, Some(w - tx - pad - rw - 12.0), false);
         let sub = format!("{} plays  ·  {} arrows", p.plays, p.taps);
-        ui.text_ex(&sub, x + tx, y + 0.68 * h, 16.0, DIM, Align::Left, Some(w - tx - pad), false);
+        let (dan, badge) = self.player_dan();
+        let dw = dan.as_deref().map_or(0.0, |d| looks::dan_mark(ui, d, badge.as_ref(), x + w - pad, y + 0.68 * h, 0.36 * h, 16.0, ui.accent, Align::Right, 190.0) + 12.0);
+        ui.text_ex(&sub, x + tx, y + 0.68 * h, 16.0, DIM, Align::Left, Some(w - tx - pad - dw), false);
     }
 
     // ------------------------------------------------------------ settings

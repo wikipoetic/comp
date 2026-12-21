@@ -37,6 +37,7 @@ pub struct Preferences {
     pub display_height: u32,
     pub windowed: bool,
     pub vsync: bool,
+    pub frame_limit: u32,
     pub frame_limit_gameplay: u32,
 
     pub show_backgrounds: bool,
@@ -128,6 +129,7 @@ impl Preferences {
             display_height: parse_u32(g("DisplayHeight"), 720),
             windowed: parse_bool(g("Windowed"), true),
             vsync: parse_bool(g("Vsync"), false),
+            frame_limit: parse_u32(g("FrameLimit"), 0),
             frame_limit_gameplay: parse_u32(g("FrameLimitGameplay"), 0),
             show_backgrounds: parse_bool(g("ShowBackgrounds"), true),
             bg_brightness: parse_f32(g("BGBrightness"), 0.2),

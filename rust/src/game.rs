@@ -632,6 +632,31 @@ fn window_icon() -> Option<macroquad::miniquad::conf::Icon> {
     Some(macroquad::miniquad::conf::Icon { small: picture(16)?.try_into().ok()?, medium: picture(32)?.try_into().ok()?, big: picture(64)?.try_into().ok()? })
 }
 
+/// Seconds from `t0` to `at`, negative when `at` came first.
+fn real_since(t0: Instant, at: Instant) -> f32 {
+    match at.checked_duration_since(t0) {
+        Some(d) => d.as_secs_f32(),
+        None => -(t0 - at).as_secs_f32(),
+    }
+}
+
+/// Feed timestamped key events to the lanes bound to their keys, keeping
+/// `key_down` (per lane, per key) current; `on(lane, key, down, at, lane_held)`
+/// gets each change, `lane_held` being whether any key of the lane is down after it.
+fn apply_key_events(events: &[crate::raw_input::KeyEvent], lanes: &[Vec<KeyCode>], key_down: &mut [Vec<bool>], mut on: impl FnMut(usize, usize, bool, Instant, bool)) {
+    for ev in events {
+        for (c, keys) in lanes.iter().enumerate() {
+            for (i, k) in keys.iter().enumerate() {
+                if *k == ev.key && key_down[c][i] != ev.down {
+                    key_down[c][i] = ev.down;
+                    let held = key_down[c].iter().any(|d| *d);
+                    on(c, i, ev.down, ev.at, held);
+                }
+            }
+        }
+    }
+}
+
 /// Window settings from Preferences.ini.
 pub fn window_conf(cfg: &GameConfig, title: String) -> Conf {
     let p = &cfg.prefs;
@@ -812,6 +837,10 @@ pub async fn gameplay(
     // InputFilter's InputDebounceTime, per key
     let debounce = cfg.prefs.raw.get("InputDebounceTime").and_then(|v| v.trim().parse::<f32>().ok()).unwrap_or(0.0).max(0.0);
     let mut debouncers: Vec<Vec<crate::elements::Debounce>> = lanes.iter().map(|k| vec![Default::default(); k.len()]).collect();
+    // keys timestamped as they happen (raw_input.rs), else read once a frame
+    let listener = lanes.iter().flatten().all(|k| crate::raw_input::knows(*k)).then(crate::raw_input::listen).flatten();
+    let mut key_events = Vec::new();
+    let mut key_down: Vec<Vec<bool>> = lanes.iter().map(|k| k.iter().map(|k| is_key_down(*k)).collect()).collect();
     // what Discord was last told: (on results, the session's start, rate)
     let mut presence: Option<(bool, Instant, f32)> = None;
     // A key press started a new session without a frame in between: the press
@@ -831,6 +860,9 @@ pub async fn gameplay(
         let t = paused_at.unwrap_or(sess.music_t0 + real * rate);
         let dt_real = (real - sess.last_real).max(0.0);
         sess.last_real = real;
+        if let Some(l) = &listener {
+            l.drain(&mut key_events);
+        }
 
         // ---- input
         if fresh_input && any_pressed(&km.restart) && editor.is_none() {
@@ -893,6 +925,52 @@ pub async fn gameplay(
                     for c in 0..columns {
                         lane_down[c] = sess.state.held[c];
                     }
+                } else if listener.is_some() {
+                    let t0 = sess.t0;
+                    let mt = |at: Instant| sess.music_t0 + real_since(t0, at) * rate;
+                    if debounce > 0.0 {
+                        // per lane the earliest reported press, else release, as below
+                        let mut press_at: Vec<Option<f32>> = vec![None; columns];
+                        let mut release_at: Vec<Option<f32>> = vec![None; columns];
+                        let mut note = |c: usize, rep: Option<(bool, f32)>| {
+                            if let Some((v, at)) = rep {
+                                let slot = if v { &mut press_at[c] } else { &mut release_at[c] };
+                                *slot = Some(slot.map_or(at, |s: f32| s.min(at)));
+                            }
+                        };
+                        apply_key_events(&key_events, &lanes, &mut key_down, |c, i, down, at, _| {
+                            if c < columns {
+                                note(c, debouncers[c][i].feed(down, real_since(t0, at), debounce));
+                            }
+                        });
+                        for c in 0..columns {
+                            for (d, &raw) in debouncers[c].iter_mut().zip(&key_down[c]) {
+                                note(c, d.feed(raw, real, debounce));
+                            }
+                        }
+                        for c in 0..columns {
+                            let down = debouncers[c].iter().any(|d| d.reported);
+                            if let Some(at) = press_at[c] {
+                                sess.state.step(c, sess.music_t0 + at * rate, true);
+                            } else if let Some(at) = release_at[c].filter(|_| !down) {
+                                sess.state.step(c, sess.music_t0 + at * rate, false);
+                            }
+                            sess.state.held[c] = down;
+                            lane_down[c] = down;
+                        }
+                    } else {
+                        let state = &mut sess.state;
+                        apply_key_events(&key_events, &lanes, &mut key_down, |c, _, down, at, lane_held| {
+                            if c < columns && (down || !lane_held) {
+                                state.step(c, mt(at), down);
+                            }
+                        });
+                        for c in 0..columns {
+                            let down = key_down[c].iter().any(|d| *d);
+                            sess.state.held[c] = down;
+                            lane_down[c] = down;
+                        }
+                    }
                 } else {
                     for (c, keys) in lanes.iter().enumerate().take(columns) {
                         if debounce > 0.0 {
@@ -934,6 +1012,10 @@ pub async fn gameplay(
                         sess.state.held[c] = down;
                         lane_down[c] = down;
                     }
+                }
+                if listener.is_some() && (paused_at.is_some() || autoplay || sess.playback.is_some()) {
+                    // not played by hand: only keep track of which keys are down
+                    apply_key_events(&key_events, &lanes, &mut key_down, |_, _, _, _, _| {});
                 }
                 if paused_at.is_none() {
                     sess.state.update(t, dt_real);
@@ -1208,6 +1290,7 @@ pub async fn gameplay(
                 plugins.call(Hook::Results, facts, Some(&mut *ui));
             }
             crate::ui::check_shot();
+            crate::frame_limit::wait_menu(cfg.prefs.frame_limit);
             next_frame().await;
             continue;
         }
@@ -1416,8 +1499,9 @@ pub async fn gameplay(
         } else {
             None
         };
-        hud_assets.comp.update(cfg, scores, song, chart, &chartkey, rate, sess.state.windows.scale, style.keymode == "4K" && columns == 4);
-        draw_hud(ui, cfg, song, chart, rate, badge, &sess, &f, t, real, &hud_assets, &td);
+        let table_msd = plugins.msd(rate);
+        hud_assets.comp.update(cfg, scores, song, chart, &chartkey, rate, table_msd, sess.state.windows.scale, style.keymode == "4K" && columns == 4);
+        draw_hud(ui, cfg, song, chart, rate, table_msd, badge, &sess, &f, t, real, &hud_assets, &td);
         if let Some(pr) = &practice {
             draw_practice_graph(ui, cfg, &density, columns, rate, t, pr, real, &td);
             if pr.paused.is_some() {
@@ -1443,6 +1527,7 @@ pub async fn gameplay(
         }
 
         crate::ui::check_shot();
+        crate::frame_limit::wait_gameplay(cfg.prefs.frame_limit_gameplay, listener.is_some());
         next_frame().await;
     }
     Ok(last_summary)
@@ -1725,7 +1810,8 @@ struct CompHud {
     /// chart MSD at the rate, then the Live MSD curve's SSRs
     calc: Arc<Mutex<(Option<f32>, Option<Vec<f32>>)>>,
     cancel: Arc<std::sync::atomic::AtomicBool>,
-    calc_for: Option<i32>,
+    /// (rate, with the Live MSD curve) `calc` was started for
+    calc_for: Option<(i32, bool)>,
     badge_dir: PathBuf,
     badges: HashMap<PathBuf, Option<Texture2D>>,
 }
@@ -1738,7 +1824,7 @@ impl Drop for CompHud {
 
 impl CompHud {
     #[allow(clippy::too_many_arguments)]
-    fn update(&mut self, cfg: &GameConfig, scores: &crate::scores::ScoreDb, song: &Song, chart: &Chart, chartkey: &str, rate: f32, scale: f32, four_key: bool) {
+    fn update(&mut self, cfg: &GameConfig, scores: &crate::scores::ScoreDb, song: &Song, chart: &Chart, chartkey: &str, rate: f32, table_msd: Option<f32>, scale: f32, four_key: bool) {
         let th = &cfg.profile.theme;
         let rk = (rate * 1000.0).round() as i32;
         if th.on("TargetTracker") && self.tracker_for != Some((scores.count(), rk)) {
@@ -1751,14 +1837,17 @@ impl CompHud {
             self.chart_dan = crate::dans::want(chartkey, rate, &song.dir);
             self.dan_for = Some(rk);
         }
-        if (th.on("CompPlayerStats") || th.on("CompLiveMSD")) && self.calc_for != Some(rk) {
-            self.calc_for = Some(rk);
+        // PlayerInfo only needs it when the library has no MSD for the chart
+        let live = th.on("CompLiveMSD");
+        let wanted = live || th.on("CompPlayerStats") || (th.on("PlayerInfo") && table_msd.is_none());
+        if wanted && self.calc_for != Some((rk, live)) {
+            self.calc_for = Some((rk, live));
             self.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
             self.cancel = Arc::default();
             self.calc = Arc::default();
             if let Some(keys) = crate::chart::columns_for(&chart.steps_type) {
                 let rows = crate::minacalc::note_rows(chart, song);
-                let (out, cancel, live) = (self.calc.clone(), self.cancel.clone(), th.on("CompLiveMSD"));
+                let (out, cancel) = (self.calc.clone(), self.cancel.clone());
                 let rate = rate.clamp(0.05, 3.0);
                 std::thread::spawn(move || {
                     if rows.len() <= 1 {
@@ -1933,7 +2022,7 @@ fn faded_rect(x: f32, y: f32, w: f32, h: f32, c: Color, edge: f32) {
 /// The Rebirth gameplay overlay (ScreenGameplay overlay/elements) plus
 /// comp's card, placed from playerConfig's 4K coordinates and sizes.
 #[allow(clippy::too_many_arguments)]
-fn draw_hud(ui: &crate::ui::Ui, cfg: &GameConfig, song: &Song, chart: &Chart, rate: f32, badge: Option<&str>, sess: &Session, f: &Field, t: f32, real: f32, assets: &HudAssets, td: &crate::chart::timing::TimingData) {
+fn draw_hud(ui: &crate::ui::Ui, cfg: &GameConfig, song: &Song, chart: &Chart, rate: f32, table_msd: Option<f32>, badge: Option<&str>, sess: &Session, f: &Field, t: f32, real: f32, assets: &HudAssets, td: &crate::chart::timing::TimingData) {
     let th = &cfg.profile.theme;
     let st = &sess.state;
     let s = &st.stats;
@@ -2111,9 +2200,12 @@ fn draw_hud(ui: &crate::ui::Ui, cfg: &GameConfig, song: &Song, chart: &Chart, ra
         let judge = win.judge_name().trim_start_matches('J').to_string();
         ui.text_px(&format!("Judge: {judge}"), x + 80.0 * z, y + 3.125 * z, 24.0 * 0.675 * z, white, 0.0, 0.0, None, false);
         ui.text_px("Scoring: Wife", x + 80.0 * z, y + 28.125 * z, 24.0 * 0.675 * z, white, 0.0, 1.0, None, false);
-        // no MinaCalc yet: the chart's meter stands in for its MSD
-        let msd = chart.meter as f32;
-        let mw = ui.text_px(&format!("{msd:05.2}"), x + 80.0 * z, y + 73.0 * z, 48.0 * 1.47 * z * 0.7, color_by_msd(msd), 0.0, 1.0, Some(57.0 * z), false);
+        // the library's MSD at the rate, as song select shows it, else the one worked out here
+        let (msd, msd_color) = match table_msd.or_else(|| assets.comp.calc.lock().unwrap().0) {
+            Some(m) => (format!("{m:05.2}"), color_by_msd(m)),
+            None => ("...".to_string(), ui.accent),
+        };
+        let mw = ui.text_px(&msd, x + 80.0 * z, y + 73.0 * z, 48.0 * 1.47 * z * 0.7, msd_color, 0.0, 1.0, Some(57.0 * z), false);
         ui.text_px(&chart.difficulty, x + 80.0 * z + mw + 2.0 * z, y + 32.5 * z, 48.0 * 0.825 * z * 0.7, rebirth_diff_color(&chart.difficulty), 0.0, 0.0, Some(179.9 * z), false);
         let mut mods = cfg.modifiers.to_mod_string();
         match badge {

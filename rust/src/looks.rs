@@ -159,6 +159,23 @@ pub struct Player<'a> {
     pub profile: &'a crate::config::Profile,
     pub avatar: Option<&'a Texture2D>,
     pub online: bool,
+    /// the player's dan ("7th+ (7.23)") and its badge
+    pub dan: Option<(&'a str, Option<&'a Texture2D>)>,
+}
+
+/// A dan badge, then `name` beside it, centred on `y`; from `x` rightwards,
+/// or leftwards with `Align::Right`. Returns the width used.
+#[allow(clippy::too_many_arguments)]
+pub fn dan_mark(ui: &Ui, name: &str, badge: Option<&Texture2D>, x: f32, y: f32, h: f32, size: f32, c: Color, align: Align, max: f32) -> f32 {
+    let bw = badge.map_or(0.0, |t| h * t.width() / t.height().max(1.0));
+    let gap = if badge.is_some() { 8.0 } else { 0.0 };
+    let tw = ui.measure(name, size, false).min((max - bw - gap).max(0.0));
+    let left = if align == Align::Right { x - bw - gap - tw } else { x };
+    if let Some(t) = badge {
+        ui.image(t, left, y - h / 2.0, bw, h, WHITE);
+    }
+    ui.text_ex(name, left + bw + gap, y, size, c, Align::Left, Some(tw.max(1.0)), false);
+    bw + gap + tw
 }
 
 /// The top bar, all but its tabs.
@@ -178,8 +195,13 @@ pub fn bar(ui: &Ui, title: &str, p: &Player, top: f32) {
         ui.text_ex(p.status, w * 0.5, h / 2.0 - 2.0, 17.0, ui.accent, Align::Center, Some(260.0), false);
         picture(w - h + 6.0, h - 6.0);
         let x = w - h - 6.0;
-        ui.text_ex(&format!("{}:  {}", p.name, p.rating), x, 18.0, 21.0, ui.accent, Align::Right, Some(460.0), false);
-        ui.text_ex(&format!("{plays} Plays  ·  {arrows} Arrows Smashed"), x, 46.0, 15.0, ui.accent, Align::Right, Some(460.0), false);
+        let (l1, l2) = (format!("{}:  {}", p.name, p.rating), format!("{plays} Plays  ·  {arrows} Arrows Smashed"));
+        ui.text_ex(&l1, x, 18.0, 21.0, ui.accent, Align::Right, Some(460.0), false);
+        ui.text_ex(&l2, x, 46.0, 15.0, ui.accent, Align::Right, Some(460.0), false);
+        if let Some((name, badge)) = p.dan {
+            let used = ui.measure(&l1, 21.0, false).max(ui.measure(&l2, 15.0, false)).min(460.0);
+            dan_mark(ui, name, badge, x - used - 24.0, h / 2.0 - 2.0, h - 16.0, 21.0, ui.accent, Align::Right, 300.0);
+        }
     } else {
         ui.rect(0.0, 0.0, w, top, alpha(hex(0x111111), 0.97));
         picture(0.0, top);
@@ -192,6 +214,10 @@ pub fn bar(ui: &Ui, title: &str, p: &Player, top: f32) {
         ui.text_ex("Player Rating:", x + 245.0, 22.0, 18.0, TEXT, Align::Left, None, false);
         ui.text_ex(p.rating, x + 245.0, 54.0, 20.0, TEXT, Align::Left, Some(170.0), false);
         ui.text_ex(p.status, x + 245.0, 84.0, 14.0, DIM, Align::Left, Some(170.0), false);
+        if let Some((name, badge)) = p.dan {
+            ui.text_ex("Player Dan:", x + 430.0, 22.0, 18.0, TEXT, Align::Left, None, false);
+            dan_mark(ui, name, badge, x + 430.0, 62.0, 44.0, 18.0, TEXT, Align::Left, 200.0);
+        }
         ui.rect(0.0, top - 2.0, w, 2.0, alpha(WHITE, 0.35));
     }
 }
@@ -372,6 +398,9 @@ pub fn til_death_frame(ui: &Ui, f: &Frame) -> bool {
         ui.text_ex(l, 121.0, 1007.0 + i as f32 * 23.5, 19.0, c, Align::Left, Some(380.0), false);
     }
     ui.text_ex(f.judge, 520.0, 1051.0, 22.0, c, Align::Left, None, false);
+    if let Some((name, badge)) = f.player.dan {
+        dan_mark(ui, name, badge, 520.0, 1002.0, 58.0, 24.0, c, Align::Left, 330.0);
+    }
     ui.text_ex(f.player.status, 955.0, 978.0, 24.0, c, Align::Center, Some(460.0), false);
     ui.text_ex(&format!("Wasted Human Cycles: {}", hms(f.session as u64)), 955.0, 1050.0, 24.0, c, Align::Center, None, false);
     let right = w - 8.0;
@@ -416,6 +445,10 @@ pub fn rebirth_frame(ui: &Ui, f: &Frame, on: Option<usize>) -> Option<usize> {
     }
     ui.text_ex("Player Rating:", 360.0, 21.0, 25.0, TEXT, Align::Left, None, false);
     ui.text_ex(f.player.rating, 363.0, 53.0, 25.0, TEXT, Align::Left, Some(220.0), false);
+    if let Some((name, badge)) = f.player.dan {
+        ui.text_ex("Player Dan:", 600.0, 21.0, 25.0, TEXT, Align::Left, None, false);
+        dan_mark(ui, name, badge, 600.0, 62.0, 50.0, 25.0, TEXT, Align::Left, 320.0);
+    }
     ui.text_ex(crate::online::CLIENT_VERSION, w - 6.0, 10.0, 14.0, TEXT, Align::Right, None, false);
     for (i, ((pic, name), from_right)) in ICONS.iter().zip([465.0, 389.0, 305.0, 224.0, 146.0, 63.0]).enumerate() {
         let (cx, size) = (w - from_right, 38.0);

@@ -357,7 +357,9 @@ impl Results<'_> {
         let rating = format!("{:.2}", p.player_rating.unwrap_or(0.0));
         let judge = format!("Judge: {}", s.win.judge_name().trim_start_matches('J'));
         let (pack, title) = (self.pack(), format!("{}:", self.title()));
-        let player = looks::Player { name: &p.display_name, rating: &rating, status: "", profile: p, avatar: avatar.as_ref(), online: false };
+        let dan = crate::dans::player_mark(&crate::dans::badge_dir(self.cfg));
+        let dan_badge = dan.as_ref().and_then(|(_, b)| ui.images.get(b));
+        let player = looks::Player { name: &p.display_name, rating: &rating, status: "", profile: p, avatar: avatar.as_ref(), online: false, dan: dan.as_ref().map(|(d, _)| (d.as_str(), dan_badge.as_ref())) };
         let f = looks::Frame { section: &pack, player, judge: &judge, songs: crate::library::Library::song_count(), results: Some(&title), session: get_time() };
         if ui.look.kind == Kind::TilDeath {
             looks::til_death_frame(ui, &f);

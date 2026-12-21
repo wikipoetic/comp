@@ -526,7 +526,7 @@ impl App {
             ui.text_ex(SKILLSETS[s], 292.0, 626.0 + i as f32 * 67.0, 32.0, TEXT, Align::Left, None, false);
         }
         if let Some(cd) = self.dans.chart(&ch.key, self.rate) {
-            ui.text_ex(&format!("{} dan", crate::dans::name(&cd)), 560.0, 626.0, 32.0, c, Align::Left, Some(340.0), false);
+            self.chart_dan_block(&cd, (560.0, 644.0, 330.0), 84.0, (32.0, 22.0), c);
         }
         if let Some(t) = cdtitle {
             let k = (170.0 / t.width().max(1.0)).min(120.0 / t.height().max(1.0)).min(2.25);
@@ -753,7 +753,7 @@ impl App {
             ui.text_ex(SKILLSETS[s], x + 206.0 * k, 644.0 + i as f32 * 41.6, 30.0, TEXT, Align::Left, None, false);
         }
         if let Some(cd) = self.dans.chart(&ch.key, self.rate) {
-            ui.text_ex(&format!("{} dan", crate::dans::name(&cd)), x + 206.0 * k, 644.0 + 5.0 * 41.6, 30.0, TEXT, Align::Left, Some(170.0 * k), false);
+            self.chart_dan_block(&cd, (x + 206.0 * k, 822.0, 172.0 * k), 60.0, (26.0, 19.0), TEXT);
         }
         ui.rect(x + 386.0 * k, 506.0, 3.0, 370.0, WHITE);
         let right = x + 712.0 * k;
@@ -767,6 +767,21 @@ impl App {
         }
         ui.rect(x + 12.0, 891.0, w - 30.0, 3.0, WHITE);
         self.density(ch, (x + 12.0, 902.0, w - 30.0, 110.0), alpha(WHITE, 0.45));
+    }
+
+    /// The chart's dan as comp's song panel shows it: the badge, then
+    /// "7th+ dan" over "Stream (7.23)". `(x, centre y, width)`.
+    fn chart_dan_block(&self, cd: &crate::dans::ChartDan, (x, y, w): (f32, f32, f32), badge_h: f32, (name, sub): (f32, f32), c: Color) {
+        let ui = &self.ui;
+        let mut tx = x;
+        if let Some(t) = self.frame_badges.get(&self.dans.badge(cd)) {
+            let bw = badge_h * t.width() / t.height().max(1.0);
+            ui.image(&t, x, y - badge_h / 2.0, bw, badge_h, WHITE);
+            tx += bw + 10.0;
+        }
+        let room = Some((x + w - tx).max(1.0));
+        ui.text_ex(&format!("{} dan", crate::dans::name(cd)), tx, y - sub * 0.75, name, c, Align::Left, room, false);
+        ui.text_ex(&crate::dans::detail(cd), tx, y + name * 0.6, sub, DIM, Align::Left, room, false);
     }
 
     /// The side panel's left edge and width in Rebirth's layout.

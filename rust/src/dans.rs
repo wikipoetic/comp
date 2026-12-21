@@ -430,6 +430,26 @@ pub fn badge_in(dir: &Path, dan: f32, ln: bool) -> PathBuf {
     }
 }
 
+/// "Stream (7.23)": the chart's main skillset tile, then its exact dan
+/// (no "·": not every look's font has it).
+pub fn detail(cd: &ChartDan) -> String {
+    let tile = cd.tiles.first().map(|t| {
+        let mut c = t.chars();
+        c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+    });
+    match tile {
+        Some(t) => format!("{t} ({:.2})", cd.dan),
+        None => format!("{:.2}", cd.dan),
+    }
+}
+
+/// The player's dan as the player bars show it, "7th+ (7.23)", and its
+/// badge in the badge folder `dir`.
+pub fn player_mark(dir: &Path) -> Option<(String, PathBuf)> {
+    let (d, ln) = player_dan()?;
+    Some((format!("{} ({d:.2})", name_at(d, ln)), badge_in(dir, d, ln)))
+}
+
 /// D.name: "7th+", "Alpha--", "LN 12"
 pub fn name(cd: &ChartDan) -> String {
     name_at(cd.dan, cd.family == "ln")
