@@ -69,33 +69,66 @@ pub struct Filters {
     pub all: bool,
     pub highest_skill_only: bool,
     pub highest_difficulty_only: bool,
+    /// the skillset (1..8) a chart has to be hardest in; 0: any
+    pub top_skill: usize,
+    /// a search or filter lists only charts with this many keys; 0: any
+    pub keys: usize,
+    /// `keys` was picked by hand: it counts without a search too
+    pub keys_picked: bool,
+    /// the rates are the song's rate, until one is picked here
+    pub follow_rate: bool,
 }
 
 impl Default for Filters {
     fn default() -> Self {
-        Filters { range: [[0.0; 2]; 10], min_rate: 1.0, max_rate: 1.0, all: false, highest_skill_only: false, highest_difficulty_only: false }
+        // Etterna starts with OR; with two ranges set, a chart outside one of
+        // them only looks like a mistake
+        Filters { range: [[0.0; 2]; 10], min_rate: 1.0, max_rate: 1.0, all: true, highest_skill_only: false, highest_difficulty_only: false, top_skill: 0, keys: 4, keys_picked: false, follow_rate: true }
     }
 }
 
 impl Filters {
     pub fn active(&self) -> bool {
+        self.top_skill > 0 || self.ranges()
+    }
+
+    fn ranges(&self) -> bool {
         self.range.iter().flatten().any(|&v| v > 0.0)
+    }
+
+    /// The top skill wanted, by name.
+    pub fn top_skill_name(&self) -> &'static str {
+        if self.top_skill == 0 { "Any" } else { ROWS[self.top_skill] }
     }
 
     /// A chart of the song matches at one of the rates. `best`: the best
     /// percent (0..100) on a chart at a rate.
     pub fn song(&self, charts: &[&ChartMeta], best: impl Fn(&str, f32) -> f32) -> bool {
+        charts.iter().any(|c| self.matches(c, charts, &best))
+    }
+
+    /// This chart of the song `charts` does.
+    pub fn matches(&self, c: &ChartMeta, charts: &[&ChartMeta], best: impl Fn(&str, f32) -> f32) -> bool {
         if !self.active() {
             return true;
         }
         let steps = ((self.max_rate - self.min_rate) / 0.1).round().max(0.0) as i32;
         (0..=steps).any(|k| {
             let rate = self.max_rate - 0.1 * k as f32;
-            charts.iter().any(|c| self.chart(c, charts, rate, &best))
+            self.chart(c, charts, rate, &best)
         })
     }
 
     fn chart(&self, c: &ChartMeta, song: &[&ChartMeta], rate: f32, best: &impl Fn(&str, f32) -> f32) -> bool {
+        if self.top_skill > 0 {
+            let v = c.msd_at(rate, self.top_skill);
+            if v <= 0.0 || (1..8).any(|s| c.msd_at(rate, s) > v + 0.001) {
+                return false;
+            }
+            if !self.ranges() {
+                return true;
+            }
+        }
         let skills = self.range[..8].iter().flatten().any(|&v| v > 0.0);
         let mut found = self.all;
         for (i, &[lo, hi]) in self.range.iter().enumerate() {
@@ -150,7 +183,7 @@ mod tests {
         let song = [&a, &b];
         let best = |_: &str, _: f32| 0.0;
         let with = |f: &dyn Fn(&mut Filters)| {
-            let mut x = Filters::default();
+            let mut x = Filters { all: false, ..Default::default() };
             f(&mut x);
             x.song(&song, best)
         };
@@ -167,6 +200,15 @@ mod tests {
         assert!(with(&|f| f.range[1] = [11.0, 13.0]));
         assert!(!with(&|f| (f.range[1], f.highest_skill_only) = ([11.0, 13.0], true)));
         assert!(!with(&|f| (f.range[1], f.highest_difficulty_only) = ([11.0, 13.0], true)));
+        // hardest in a skill, alone and with a range on top
+        assert!(with(&|f| f.top_skill = 4) && !with(&|f| f.top_skill = 5));
+        assert!(with(&|f| (f.top_skill, f.range[0], f.all) = (4, [24.0, 26.0], true)));
+        assert!(!with(&|f| (f.top_skill, f.range[0], f.all) = (4, [19.0, 21.0], true)));
+        let f = Filters { top_skill: 4, ..Default::default() };
+        assert!(!f.matches(&a, &song, best) && f.matches(&b, &song, best));
+        // every range counts unless OR is picked
+        let f = Filters { range: { let mut r = [[0.0; 2]; 10]; (r[0], r[1]) = ([13.0, 19.0], [10.0, 19.0]); r }, ..Default::default() };
+        assert!(!f.song(&song, best));
     }
 
     #[test]

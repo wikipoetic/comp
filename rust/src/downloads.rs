@@ -27,6 +27,8 @@ const TYPESENSE_API_KEY: &str = "uNVBQbmgvnet2LTpT6sE3XYe7JeD8xej";
 const SEGMENTS: u64 = 4;
 const SEGMENT_MIN_BYTES: u64 = 8 << 20;
 const BUF: usize = 256 << 10;
+/// Songs one song search looks at, and so the most packs (the index's page limit).
+const SONG_SEARCH_MAX: usize = 250;
 
 /// Set while a chart is being played (switches to the gameplay speed limit).
 pub static IN_GAMEPLAY: AtomicBool = AtomicBool::new(false);
@@ -147,6 +149,11 @@ pub struct TagFilter {
 }
 
 impl TagFilter {
+    /// Ticked a key mode ("7k").
+    pub fn has_keys(&self) -> bool {
+        self.tags.iter().any(|t| t.to_lowercase().strip_suffix('k').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())))
+    }
+
     /// The index's filter_by, as DownloadManager builds it.
     fn expression(&self) -> Option<String> {
         if self.tags.is_empty() {
@@ -182,22 +189,99 @@ pub fn search_tagged(prefs: &DownloadPrefs, query: &str, filter: &TagFilter, pag
     if let Some(f) = filter.expression() {
         s["filter_by"] = json!(f);
     }
+    let r = first_result(prefs, s, page, per_page)?;
+    Ok((json_u64(&r, "found"), documents(&r).map(pack_from_json).collect()))
+}
+
+/// Search packs by the name of a song in them, as comp's song search: the
+/// index's "songs" collection says which packs each song is in, then those
+/// packs are fetched in one more request. Every result comes at once, the
+/// best matching song's pack first, each with its matching songs. Only songs
+/// with a chart of `keys` keys count; 0: any.
+pub fn search_songs(prefs: &DownloadPrefs, query: &str, filter: &TagFilter, keys: usize) -> Result<Vec<(PackInfo, Vec<String>)>> {
+    let s = json!({
+        "collection": "songs",
+        "q": query.trim(),
+        "query_by": "name,name_translit",
+        "exclude_fields": "background,backgroundSrcSet,backgroundTinyThumb,banner,bannerSrcSet,bannerTinyThumb",
+    });
+    let mut songs = song_packs(&first_result(prefs, s, 0, SONG_SEARCH_MAX as u32)?, keys);
+    songs.truncate(SONG_SEARCH_MAX);
+    if songs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids: Vec<String> = songs.iter().map(|(id, _)| format!("`{id}`")).collect();
+    let mut by = format!("id:=[{}]", ids.join(","));
+    if let Some(f) = filter.expression() {
+        by = format!("{by} && {f}");
+    }
+    let s = json!({"collection": "packs", "q": "*", "query_by": "name", "filter_by": by, "exclude_fields": "bannerSrcSet"});
+    let r = first_result(prefs, s, 0, songs.len() as u32)?;
+    Ok(in_song_order(&r, songs))
+}
+
+/// One search of the index; its result object.
+fn first_result(prefs: &DownloadPrefs, search: Value, page: u32, per_page: u32) -> Result<Value> {
     let resp: Value = agent()
         .post(&format!("{}/multi_search", prefs.search_url))
         .query("page", &(page + 1).to_string())
         .query("per_page", &per_page.to_string())
         .set("X-TYPESENSE-API-KEY", TYPESENSE_API_KEY)
         .set("Accept", "application/json")
-        .send_json(json!({"searches": [s]}))
+        .send_json(json!({"searches": [search]}))
         .map_err(|e| anyhow!("pack search failed: {e}"))?
         .into_json()?;
+    result_of(&resp)
+}
+
+fn result_of(resp: &Value) -> Result<Value> {
     let r = resp.get("results").and_then(|r| r.get(0)).ok_or_else(|| anyhow!("pack search: no results field"))?;
     if let Some(err) = r.get("error").and_then(|e| e.as_str()) {
         bail!("pack search: {err}");
     }
-    let found = json_u64(r, "found");
-    let packs = r.get("hits").and_then(|h| h.as_array()).map(|hits| hits.iter().filter_map(|h| h.get("document")).map(pack_from_json).collect()).unwrap_or_default();
-    Ok((found, packs))
+    Ok(r.clone())
+}
+
+fn documents(result: &Value) -> impl Iterator<Item = &Value> {
+    result.get("hits").and_then(|h| h.as_array()).into_iter().flatten().filter_map(|h| h.get("document"))
+}
+
+/// The packs (by id) holding the songs found, in the songs' order, each with
+/// its "Title - Artist" lines.
+fn song_packs(result: &Value, keys: usize) -> Vec<(String, Vec<String>)> {
+    let mut packs: Vec<(String, Vec<String>)> = Vec::new();
+    for song in documents(result) {
+        // a song the index has no charts for stays in
+        let charts = song.get("difficulties").and_then(|d| d.as_array()).filter(|d| !d.is_empty());
+        if keys > 0 && charts.is_some_and(|d| d.iter().all(|c| json_u64(c, "keys") != keys as u64)) {
+            continue;
+        }
+        let (mut line, artist) = (json_str(song, "name"), json_str(song, "artist"));
+        if !artist.is_empty() {
+            line = format!("{line} - {artist}");
+        }
+        for pack in song.get("packs").and_then(|p| p.as_array()).into_iter().flatten() {
+            let id = json_str(pack, "id");
+            if id.is_empty() || id == "0" {
+                continue;
+            }
+            let i = packs.iter().position(|(p, _)| *p == id).unwrap_or_else(|| {
+                packs.push((id, Vec::new()));
+                packs.len() - 1
+            });
+            if !packs[i].1.contains(&line) {
+                packs[i].1.push(line.clone());
+            }
+        }
+    }
+    packs
+}
+
+/// The pack documents in the order the songs matched; packs the index didn't
+/// return (or with nothing to download) are left out.
+fn in_song_order(result: &Value, songs: Vec<(String, Vec<String>)>) -> Vec<(PackInfo, Vec<String>)> {
+    let found: Vec<PackInfo> = documents(result).map(pack_from_json).filter(|p| !p.url.is_empty()).collect();
+    songs.into_iter().filter_map(|(id, lines)| Some((found.iter().find(|p| p.id == id)?.clone(), lines))).collect()
 }
 
 /// encodeDownloadUrl: re-encode the file name part of the URL.
@@ -618,6 +702,36 @@ mod tests {
             "https://downloads.etternaonline.com/ranked/Keyboard%20Collaboration%20II.zip"
         );
         assert_eq!(encode_url("https://x/a/B%20c (1).zip"), "https://x/a/B%20c%20%281%29.zip");
+    }
+
+    #[test]
+    fn a_song_search_lists_packs_in_song_order() {
+        let songs = json!({"found": 3, "hits": [
+            {"document": {"name": "Freedom", "artist": "Be For U", "difficulties": [{"keys": 8}, {"keys": 4}], "packs": [{"id": 4748, "name": "B"}]}},
+            {"document": {"name": "freedom", "artist": "", "packs": [{"id": 3364, "name": "A"}, {"id": 4748, "name": "B"}, {"id": 9, "name": "gone"}]}},
+            {"document": {"name": "Freedom", "artist": "Be For U", "packs": [{"id": 4748, "name": "B"}]}},
+            {"document": {"name": "no packs"}},
+            {"document": {"name": "8K", "difficulties": [{"keys": 8}], "packs": [{"id": 5}]}},
+        ]});
+        let songs = song_packs(&songs, 4);
+        assert_eq!(songs.iter().map(|s| s.0.as_str()).collect::<Vec<_>>(), ["4748", "3364", "9"]);
+        assert_eq!(songs[0].1, ["Freedom - Be For U", "freedom"]);
+        let packs = json!({"hits": [
+            {"document": {"id": "3364", "name": "A", "download": "https://x/A.zip"}},
+            {"document": {"id": "4748", "name": "B", "mirror": "https://x/B.zip"}},
+        ]});
+        let got = in_song_order(&packs, songs);
+        assert_eq!(got.iter().map(|g| g.0.name.as_str()).collect::<Vec<_>>(), ["B", "A"]);
+        assert_eq!(got[1].1, ["freedom"]);
+        assert_eq!(got[0].0.url, "https://x/B.zip");
+    }
+
+    #[test]
+    fn search_errors_and_empty_results() {
+        assert!(result_of(&json!({})).is_err());
+        assert!(result_of(&json!({"results": [{"error": "bad filter"}]})).is_err());
+        let r = result_of(&json!({"results": [{"found": 0, "hits": []}]})).unwrap();
+        assert!(song_packs(&r, 0).is_empty());
     }
 
     #[test]

@@ -72,6 +72,8 @@ pub(super) struct Options {
     of: Option<Page>,
     cursor: usize,
     scroll: usize,
+    /// the noteskin, while its row is selected
+    preview: crate::skin_preview::SkinPreview,
     /// Calibrate Audio Sync: when the clicks began, and how late each tap was
     sync: Option<(std::time::Instant, Vec<f32>)>,
 }
@@ -422,6 +424,14 @@ impl App {
             for (i, l) in wrap(ui, &r.explain, s, w * 0.68, 4).iter().enumerate() {
                 ui.text_ex(l, w / 2.0, y + i as f32 * s * 1.1, s, WHITE, Align::Center, None, false);
             }
+        }
+        match rows.get(cursor).map(|r| &r.kind) {
+            Some(Kind::Value(store, key @ "DefaultNoteSkin", choices, d)) if !choices.is_empty() => {
+                let name = choices[self.option_at(*store, key, choices, d)].1.clone();
+                use crate::skin_preview::{H, W};
+                self.opts.preview.draw(&self.ui, &self.cfg, &name, w - W - 40.0, 1080.0 - H - 30.0);
+            }
+            _ => self.opts.preview.hide(),
         }
         if self.back_pressed() {
             return Some(Some(page.parent()));

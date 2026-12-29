@@ -277,7 +277,7 @@ impl Skin {
             if tex.contains_key(&s.path) {
                 continue;
             }
-            match std::fs::read(&s.path).ok().and_then(|b| Image::from_file_with_format(&b, None).ok()) {
+            match s.image() {
                 Some(img) => {
                     let t = Texture2D::from_image(&img);
                     t.set_filter(FilterMode::Linear);
@@ -351,14 +351,14 @@ impl Skin {
         let pressed = pressed && part.overlay.is_some();
         let Some(l) = &self.look else {
             // a noteskin's press picture lies over the receptor
-            let drew = self.draw_rot(part, false, x, ry, size, 0, anim, tint, false, rot);
+            let drew = !(pressed && part.overlay_replaces) && self.draw_rot(part, false, x, ry, size, 0, anim, tint, false, rot);
             return (pressed && self.draw_rot(part, true, x, ry, size, 0, anim, tint, false, rot)) || drew;
         };
         if !l.show_keys {
             return true;
         }
         if let Some(Some(h)) = l.hint.get(c) {
-            let hp = Part { sprite: Some(h.clone()), overlay: None, rotation: 0.0 };
+            let hp = Part { sprite: Some(h.clone()), ..Default::default() };
             self.draw(&hp, false, x, ry, size, 0, 0.0, tint, false);
         }
         let ks = size * l.key_zoom;
@@ -383,18 +383,12 @@ impl Skin {
         let (tw, th) = (t.tex.width(), t.tex.height());
         let fw = tw / sp.cols as f32;
         let fh = th / sp.rows as f32;
-        let frames = sp.cols * sp.rows;
-        let mut frame = if frames > 1 && sp.color_spacing_y == 0.0 {
-            ((anim.rem_euclid(1.0)) * frames as f32) as u32 % frames
-        } else {
-            0
-        };
+        let frame = sp.frame(anim);
         let mut sy = 0.0;
         if sp.color_spacing_y > 0.0 {
             // NoteColorType_Denominator clamps to the last colour (NoteDisplay)
             let last = ((1.0 / sp.color_spacing_y).round() as usize).max(1) - 1;
             sy = (quant.min(last) as f32 * sp.color_spacing_y * th).rem_euclid(th);
-            frame = 0;
         }
         let fx = (frame % sp.cols) as f32 * fw;
         let fy = (frame / sp.cols) as f32 * fh + sy;
@@ -1265,7 +1259,9 @@ pub async fn gameplay(
             };
             let view_scale = judge::JUDGES[sess.view_judge].0;
             if ui.look.kind == crate::look::Kind::Comp {
-                draw_results(ui, song, chart, rate, &sess.state, cfg, gave_up, autoplay, mode, sess.saved.as_ref(), scores.pb_at(&chartkey, rate), view_scale, &chartkey);
+                // what the play was worth, as EtternaOnline rates it
+                let ssr = sess.saved.as_ref().and_then(|sv| scores.for_chart(&chartkey).iter().find(|s| s.key == sv.key)?.overall).filter(|v| *v > 0.0);
+                draw_results(ui, song, chart, rate, &sess.state, cfg, gave_up, autoplay, mode, sess.saved.as_ref(), scores.pb_at(&chartkey, rate), view_scale, &chartkey, ssr, plugins.msd(rate));
             } else {
                 let status = save_status(rate, gave_up, autoplay, mode, sess.saved.as_ref(), scores.pb_at(&chartkey, rate));
                 crate::results::Results {
@@ -2470,6 +2466,8 @@ fn draw_results(
     pb: Option<&crate::scores::Score>,
     view_scale: f32,
     chartkey: &str,
+    ssr: Option<f32>,
+    msd: Option<f32>,
 ) {
     use crate::ui::{alpha, judge_color, spaced, Align, BASE, BAD, DIM, LINE, SURFACE, TEXT};
     let w = ui.w();
@@ -2549,15 +2547,17 @@ fn draw_results(
         ui.text_ex(&up.text(), lx + 24.0, 355.0, 14.0, if up.bad() { BAD } else { DIM }, Align::Left, Some(lw - 48.0), false);
     }
     let facts = [
-        (crate::ui::rate_text(rate), "Rate"),
-        (format!("{:+.1}", s.mean_ms()), "Mean ms"),
-        (format!("{:.1}", s.sd_ms()), "SD ms"),
-        (s.max_combo.to_string(), "Max combo"),
+        (ssr.map_or("-".into(), |v| format!("{v:.2}")), "Rating", ssr.map_or(DIM, color_by_msd)),
+        (crate::ui::rate_text(rate), "Rate", TEXT),
+        (format!("{:+.1}", s.mean_ms()), "Mean ms", TEXT),
+        (format!("{:.1}", s.sd_ms()), "SD ms", TEXT),
+        (s.max_combo.to_string(), "Max combo", TEXT),
     ];
-    for (i, (v, l)) in facts.iter().enumerate() {
-        let fx = lx + 24.0 + i as f32 * (lw - 48.0) / 4.0;
-        ui.large(v, fx, 380.0, 26.0, TEXT, Align::Left, Some((lw - 48.0) / 4.0 - 8.0));
-        ui.text_ex(l, fx, 410.0, 13.0, DIM, Align::Left, None, false);
+    let fw = (lw - 48.0) / facts.len() as f32;
+    for (i, (v, l, c)) in facts.iter().enumerate() {
+        let fx = lx + 24.0 + i as f32 * fw;
+        ui.large(v, fx, 397.0, 24.0, *c, Align::Left, Some(fw - 8.0));
+        ui.text_ex(l, fx, 427.0, 13.0, DIM, Align::Left, None, false);
     }
 
     // judgments
@@ -2605,7 +2605,7 @@ fn draw_results(
     let ty = 120.0 + 330.0 + gap;
     panel(rx, ty, rw, 1080.0 - ty - 28.0, "this play");
     let holds = s.held + s.let_go + s.missed_hold;
-    let rows = [
+    let mut rows = vec![
         ("Notes", format!("{}", s.total_taps)),
         ("Holds", format!("{} / {}", s.held, holds)),
         ("Mines hit", format!("{}", s.tns[6])),
@@ -2613,6 +2613,9 @@ fn draw_results(
         ("Chart", format!("{} {}", chart.difficulty, chart.meter)),
         ("Song length", { let l = (st.last_time - st.first_time) / rate; format!("{}:{:02}", l as i64 / 60, l as i64 % 60) }),
     ];
+    if let Some(v) = msd {
+        rows.push(("Chart rating", format!("{v:.2}")));
+    }
     for (i, (l, v)) in rows.iter().enumerate() {
         let y = ty + 60.0 + i as f32 * 46.0;
         ui.text_ex(l, rx + 24.0, y, 15.0, DIM, Align::Left, None, false);

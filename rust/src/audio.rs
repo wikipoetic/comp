@@ -60,6 +60,13 @@ impl Audio {
         Ok(t0)
     }
 
+    /// Change the volume of what is playing.
+    pub fn set_volume(&self, volume: f32) {
+        if let Some(s) = &self.sink {
+            s.set_volume(volume);
+        }
+    }
+
     pub fn stop(&mut self) {
         if let Some(s) = self.sink.take() {
             s.stop();

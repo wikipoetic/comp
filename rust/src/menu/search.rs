@@ -31,6 +31,9 @@ impl App {
         if let Wheel::Played = self.wheel_frame(false).await {
             return None;
         }
+        if self.sync_filter_rate() && self.filters.active() {
+            self.relist();
+        }
         self.draw_wheel_side();
         let (x, w) = self.side_box();
         let k = w / 786.0;
@@ -120,16 +123,18 @@ impl App {
         let on = |b: bool| if b { l("On", "ON") } else { l("Off", "OFF") };
         let f = &self.filters;
         let choices = [
-            (format!("{}: {:.1}", l("UpperBoundRate", "Max Rate"), f.max_rate), FilterAct::MaxRate(0.1), FilterAct::MaxRate(-0.1)),
-            (format!("{}: {:.1}", l("LowerBoundRate", "Min Rate"), f.min_rate), FilterAct::MinRate(0.1), FilterAct::MinRate(-0.1)),
+            (format!("{}: {}", l("UpperBoundRate", "Max Rate"), ui::rate_text(f.max_rate)), FilterAct::MaxRate(0.1), FilterAct::MaxRate(-0.1)),
+            (format!("{}: {}", l("LowerBoundRate", "Min Rate"), ui::rate_text(f.min_rate)), FilterAct::MinRate(0.1), FilterAct::MinRate(-0.1)),
             (format!("{}: {}", l("AnyAllMode", "Mode"), if f.all { l("All", "AND") } else { l("Any", "OR") }), FilterAct::Mode, FilterAct::Mode),
             (format!("{}: {}", l("HighestSkillsetOnly", "Highest Skillset Only"), on(f.highest_skill_only)), FilterAct::HighestSkill, FilterAct::HighestSkill),
             (format!("{}: {}", l("HardestChartOnly", "Highest Difficulty Only"), on(f.highest_difficulty_only)), FilterAct::HighestDifficulty, FilterAct::HighestDifficulty),
+            (format!("Top Skill: {}", f.top_skill_name()), FilterAct::TopSkill(1), FilterAct::TopSkill(-1)),
+            (format!("Keys: {}", self.keys_name()), FilterAct::Keys(1), FilterAct::Keys(-1)),
         ];
         let (cx, cw) = (x + 408.0 * k, 370.0 * k);
         for (i, (t, left, right)) in choices.into_iter().enumerate() {
             let y = 611.0 + i as f32 * 43.7;
-            let off = i > 2 && f.all;
+            let off = (i == 3 || i == 4) && f.all;
             if ui.link(&t, cx, y, 30.0, if off { alpha(WHITE, 0.3) } else { TEXT }, Align::Left, Some(cw), false) {
                 acts.push(left);
             }
@@ -137,10 +142,10 @@ impl App {
                 acts.push(right);
             }
         }
-        let reset = ui.link(&l("Reset", "Reset"), cx, 611.0 + 6.0 * 43.7, 30.0, TEXT, Align::Left, None, false);
-        let apply = ui.link(&l("Apply", "Apply"), cx, 611.0 + 7.0 * 43.7, 30.0, TEXT, Align::Left, None, false);
+        let reset = ui.link(&l("Reset", "Reset"), cx, 611.0 + 7.0 * 43.7, 30.0, TEXT, Align::Left, None, false);
+        let apply = ui.link(&l("Apply", "Apply"), cx, 611.0 + 8.0 * 43.7, 30.0, TEXT, Align::Left, None, false);
         let (n, all) = self.matches();
-        ui.text_ex(&format!("{}: {n}/{all}", l("Results", "Results")), cx, 611.0 + 8.0 * 43.7, 30.0, TEXT, Align::Left, Some(cw), false);
+        ui.text_ex(&format!("{}: {n}/{all}", l("Results", "Results")), cx, 611.0 + 9.0 * 43.7, 30.0, TEXT, Align::Left, Some(cw), false);
         ui.text_ex("Drag an end, or right click it to type a number", x + 12.0, 1056.0, 19.0, alpha(WHITE, 0.5), Align::Left, Some(w - 24.0), false);
 
         if let Some(i) = pick {

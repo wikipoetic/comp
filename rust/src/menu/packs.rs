@@ -12,16 +12,21 @@ pub(super) type TagGroups = Vec<(String, Vec<String>)>;
 #[derive(Default)]
 struct Found {
     query: String,
+    by_song: bool,
     filter: TagFilter,
     page: u32,
     found: u64,
     packs: Vec<PackInfo>,
+    /// for a song search, the matching songs of each pack
+    matches: Vec<Vec<String>>,
     loading: bool,
     error: Option<String>,
 }
 
 pub(super) struct Packs {
     query: String,
+    /// what is typed is a song's name, not a pack's
+    by_song: bool,
     /// when to search for what was typed
     search_at: Option<f64>,
     cursor: usize,
@@ -40,7 +45,7 @@ fn any_tag() -> TagFilter {
 
 impl Default for Packs {
     fn default() -> Self {
-        Packs { query: String::new(), search_at: None, cursor: 0, filter: any_tag(), applied: any_tag(), tag_page: 0, list: Default::default(), tags: Default::default() }
+        Packs { query: String::new(), by_song: false, search_at: None, cursor: 0, filter: any_tag(), applied: any_tag(), tag_page: 0, list: Default::default(), tags: Default::default() }
     }
 }
 
@@ -71,36 +76,71 @@ impl App {
     /// Search EtternaOnline's packs on a thread (page 0 replaces, later
     /// pages append).
     fn search_packs(&mut self, page: u32) {
-        let (q, filter) = (self.packs.query.clone(), self.packs.applied.clone());
+        let (q, filter, by_song) = (self.packs.query.clone(), self.packs.applied.clone(), self.packs.by_song);
         {
             let mut f = self.packs.list.lock().unwrap();
-            if f.loading && f.query == q && f.page == page && f.filter == filter {
+            if f.loading && f.query == q && f.page == page && f.filter == filter && f.by_song == by_song {
                 return;
             }
             (f.loading, f.page, f.error) = (true, page, None);
             f.query.clone_from(&q);
             f.filter.clone_from(&filter);
+            f.by_song = by_song;
         }
         let (prefs, out) = (self.dl.prefs().clone(), self.packs.list.clone());
+        // the search's key mode, unless one is ticked here
+        let keys = if filter.has_keys() { 0 } else { self.keys_wanted() };
         std::thread::spawn(move || {
-            let r = downloads::search_tagged(&prefs, &q, &filter, page, 45);
+            // with nothing typed, both list the most played packs
+            let r = if by_song && !q.trim().is_empty() {
+                downloads::search_songs(&prefs, &q, &filter, keys).map(|hits| {
+                    let (packs, matches): (Vec<_>, Vec<_>) = hits.into_iter().unzip();
+                    (packs.len() as u64, packs, matches)
+                })
+            } else {
+                downloads::search_tagged(&prefs, &q, &filter, page, 45).map(|(found, packs)| (found, packs, Vec::new()))
+            };
             let mut f = out.lock().unwrap();
-            if f.query != q || f.page != page || f.filter != filter {
+            if f.query != q || f.page != page || f.filter != filter || f.by_song != by_song {
                 return; // a newer search took over
             }
             f.loading = false;
             match r {
-                Ok((found, packs)) => {
+                Ok((found, packs, matches)) => {
                     f.found = found;
                     if page == 0 {
-                        f.packs = packs;
+                        (f.packs, f.matches) = (packs, matches);
                     } else {
                         f.packs.extend(packs);
                     }
                 }
-                Err(e) => f.error = Some(format!("{e:#}")),
+                Err(e) => {
+                    // what an older search found would pass for this one's
+                    if page == 0 {
+                        f.found = 0;
+                        f.packs.clear();
+                        f.matches.clear();
+                    }
+                    f.error = Some(format!("{e:#}"));
+                }
             }
         });
+    }
+
+    /// Switch the search box between pack names and song names.
+    fn search_by(&mut self, by_song: bool) {
+        if self.packs.by_song == by_song {
+            return;
+        }
+        self.packs.by_song = by_song;
+        (self.packs.search_at, self.packs.cursor) = (None, 0);
+        {
+            let mut f = self.packs.list.lock().unwrap();
+            f.found = 0;
+            f.packs.clear();
+            f.matches.clear();
+        }
+        self.search_packs(0);
     }
 
     fn stand(&self, p: &PackInfo, jobs: &[Arc<downloads::Job>]) -> Stand {
@@ -145,6 +185,10 @@ impl App {
         let rows = if full { 15 } else { 12 };
         if matches!(&*self.packs.list.lock().unwrap(), f if !f.loading && f.error.is_none() && f.packs.is_empty() && f.query.is_empty() && f.found == 0) {
             self.search_packs(0);
+        }
+
+        if is_key_pressed(KeyCode::Tab) {
+            self.search_by(!self.packs.by_song);
         }
 
         // typing searches after a short pause
@@ -216,6 +260,7 @@ impl App {
                         None => v.push(t),
                     }
                 }
+                PackAct::Songs(by_song) => self.search_by(by_song),
                 PackAct::Mode => self.packs.filter.any = !self.packs.filter.any,
                 PackAct::TagPage(p) => self.packs.tag_page = p,
                 PackAct::Reset | PackAct::Apply => {
@@ -243,6 +288,34 @@ impl App {
             return Some(Some(self.packs_from));
         }
         next
+    }
+
+    /// The "Packs | Songs" switch, each half `w` wide.
+    fn draw_search_switch(&self, (x, y, w, h): (f32, f32, f32, f32), size: f32, acts: &mut Vec<PackAct>) {
+        let ui = &self.ui;
+        for (i, (t, by_song)) in [("Packs", false), ("Songs", true)].into_iter().enumerate() {
+            let x = x + i as f32 * w;
+            let on = self.packs.by_song == by_song;
+            ui.rect(x + 1.0, y, w - 2.0, h, if on { alpha(ui.accent, 0.55) } else { alpha(WHITE, 0.12) });
+            let lit = on || ui.hover(x, y, w, h);
+            ui.text_ex(t, x + w / 2.0, y + h / 2.0, size, if lit { WHITE } else { alpha(WHITE, 0.6) }, Align::Center, Some(w - 8.0), on);
+            if ui.clicked(x, y, w, h) {
+                acts.push(PackAct::Songs(by_song));
+            }
+        }
+    }
+
+    /// What is typed, or in an empty box what it searches.
+    fn draw_query(&self, x: f32, y: f32, size: f32, max: f32) {
+        let ui = &self.ui;
+        let cursor = if get_time().fract() < 0.5 { "_" } else { "" };
+        if self.packs.query.is_empty() {
+            ui.text_ex(cursor, x, y, size, WHITE, Align::Left, None, false);
+            let hint = if self.packs.by_song { "Type a song name (Tab: packs)" } else { "Type a pack name (Tab: songs)" };
+            ui.text_ex(hint, x + size * 0.7, y, size * 0.85, alpha(WHITE, 0.5), Align::Left, Some(max - size * 0.7), false);
+        } else {
+            ui.text_ex(&format!("{}{cursor}", self.packs.query), x, y, size, WHITE, Align::Left, Some(max), false);
+        }
     }
 
     /// The tag buttons of one page, in `cols` columns under `y`.
@@ -287,12 +360,13 @@ impl App {
         ui.rect(x, 109.0, w, 971.0, glass);
         ui.rect(x, 109.0, w, 44.0, glass);
         ui.text_ex("Pack Downloader", x + 12.0, 130.0, 25.0, TEXT, Align::Left, None, false);
-        let (bx, bw) = (x + 290.0 * k, 454.0 * k);
+        let (bx, bw) = (x + 240.0 * k, 356.0 * k);
         ui.rect(bx, 113.0, bw, 30.0, ui::hex(0x555555));
         if let Some(t) = ui.pic("Rebirth/searchIcon.png") {
             ui.image(&t, bx + 8.0, 118.0, 20.0, 20.0, WHITE);
         }
-        ui.text_ex(&format!("{}{}", self.packs.query, if get_time().fract() < 0.5 { "_" } else { "" }), bx + 36.0, 128.0, 22.0, WHITE, Align::Left, Some(bw - 44.0), false);
+        self.draw_query(bx + 36.0, 128.0, 22.0, bw - 44.0);
+        self.draw_search_switch((x + 604.0 * k, 113.0, 86.0 * k, 30.0), 21.0, &mut acts);
         let f = self.packs.list.lock().unwrap();
         let n = f.packs.len();
         for (t, at, align) in [("#", 12.0, Align::Left), ("Name", 46.0, Align::Left), ("Avg", 492.0, Align::Center), ("Size", 588.0, Align::Center)] {
@@ -310,7 +384,13 @@ impl App {
                 ui.rect(x, y - 14.2, w, 28.4, alpha(WHITE, 0.12));
             }
             ui.text_ex(&(i + 1).to_string(), x + 34.0 * k, y, 24.0, TEXT, Align::Right, Some(34.0 * k), false);
-            ui.text_ex(&p.name, x + 46.0 * k, y, 24.0, TEXT, Align::Left, Some(404.0 * k), false);
+            match f.matches.get(i).and_then(|m| match_label(m)) {
+                Some(song) => {
+                    ui.text_ex(&p.name, x + 46.0 * k, y, 24.0, TEXT, Align::Left, Some(230.0 * k), false);
+                    ui.text_ex(&song, x + 286.0 * k, y, 19.0, ui.accent, Align::Left, Some(164.0 * k), false);
+                }
+                None => ui.text_ex(&p.name, x + 46.0 * k, y, 24.0, TEXT, Align::Left, Some(404.0 * k), false),
+            }
             ui.text_ex(&format!("{:.2}", p.overall), x + 492.0 * k, y, 24.0, crate::game::color_by_msd(p.overall), Align::Center, None, false);
             ui.text_ex(&format!("{}MB", p.bytes / 1_000_000), x + 634.0 * k, y, 24.0, tabs::pack_size_color(p.bytes), Align::Right, None, false);
             let cx = x + 699.0 * k;
@@ -326,11 +406,18 @@ impl App {
                 Stand::Coming(s) => ui.text_ex(&s, cx, y, 19.0, ui.accent, Align::Center, None, false),
             }
         }
-        if let Some(p) = f.packs.get(self.packs.cursor).filter(|p| !p.tags.is_empty()) {
+        if let Some(m) = f.matches.get(self.packs.cursor) {
+            ui.text_ex(&m.join("  ·  "), x + w / 2.0, 550.0, 20.0, WHITE, Align::Center, Some(w - 24.0), false);
+        } else if let Some(p) = f.packs.get(self.packs.cursor).filter(|p| !p.tags.is_empty()) {
             ui.text_ex(&p.tags.join("  ·  "), x + w / 2.0, 550.0, 20.0, DIM, Align::Center, Some(w - 24.0), false);
         }
-        if n == 0 && !f.loading && f.error.is_none() {
-            ui.text_ex("No packs found", x + w / 2.0, 330.0, 30.0, DIM, Align::Center, None, false);
+        if n == 0 && f.error.is_none() {
+            let t = match (f.loading, f.by_song && !f.query.is_empty()) {
+                (true, _) => "Searching…",
+                (false, true) => "No packs with a song by that name",
+                (false, false) => "No packs found",
+            };
+            ui.text_ex(t, x + w / 2.0, 330.0, 30.0, DIM, Align::Center, Some(w - 24.0), false);
         }
         drop(f);
 
@@ -381,9 +468,10 @@ impl App {
         let (dark, mid) = (ui::hex(0x2b2b2b), ui::hex(0x6e6e6e));
         ui.rect(0.0, 0.0, ui.w(), 1080.0, BLACK);
         ui.text_ex("Pack Downloads", 341.0 * k, 66.0, 48.0, WHITE, Align::Center, None, false);
-        ui.text_ex("Name:", 950.0 * k, 91.0, 59.0, WHITE, Align::Right, None, false);
+        ui.text_ex(if self.packs.by_song { "Song:" } else { "Name:" }, 950.0 * k, 91.0, 59.0, WHITE, Align::Right, None, false);
         ui.rect(958.0 * k, 66.0, 931.0 * k, 49.0, ui::hex(0x444444));
-        ui.text_ex(&format!("{}{}", self.packs.query, if get_time().fract() < 0.5 { "_" } else { "" }), 968.0 * k, 91.0, 43.0, WHITE, Align::Left, Some(910.0 * k), false);
+        self.draw_query(968.0 * k, 91.0, 43.0, 910.0 * k);
+        self.draw_search_switch((958.0 * k, 126.0, 150.0 * k, 44.0), 32.0, &mut acts);
         let jobs = self.dl.jobs();
         for (t, x, all) in [("Cancel all downloads", 22.0, true), ("Cancel current dl", 350.0, false)] {
             ui.rect(x * k, 192.0, 307.0 * k, 66.0, mid);
@@ -419,7 +507,13 @@ impl App {
             // the name in the colour of a difficulty about as hard
             let d = ["Beginner", "Easy", "Medium", "Hard", "Challenge"][[10.0, 15.0, 21.0, 25.0].iter().filter(|m| p.overall >= **m).count()];
             ui.text_ex(&format!("{}.", i + 1), col(763.0), y, 29.5, WHITE, Align::Left, Some(74.0 * k), false);
-            ui.text_ex(&p.name, col(842.0), y, 29.5, diff_color(d), Align::Left, Some(440.0 * k), false);
+            match f.matches.get(i).and_then(|m| match_label(m)) {
+                Some(song) => {
+                    ui.text_ex(&p.name, col(842.0), y - 10.0, 26.0, diff_color(d), Align::Left, Some(440.0 * k), false);
+                    ui.text_ex(&song, col(842.0), y + 12.0, 19.0, alpha(WHITE, 0.7), Align::Left, Some(440.0 * k), false);
+                }
+                None => ui.text_ex(&p.name, col(842.0), y, 29.5, diff_color(d), Align::Left, Some(440.0 * k), false),
+            }
             ui.text_ex(&format!("{:.2}", p.overall), col(1370.0), y, 29.5, crate::game::color_by_msd(p.overall), Align::Right, None, false);
             ui.text_ex(&format!("{}MB", p.bytes / 1_000_000), col(1495.0), y, 29.5, tabs::pack_size_color(p.bytes), Align::Right, None, false);
             ui.text_ex(&p.plays.to_string(), col(1630.0), y, 29.5, WHITE, Align::Right, None, false);
@@ -432,15 +526,29 @@ impl App {
             let hot = ui.hover(col(1733.0), y - 23.0, 140.0 * k, 46.0);
             ui.text_ex(&t, col(1735.0), y, 29.5, alpha(c, if hot { 0.6 } else { 1.0 }), Align::Left, Some(138.0 * k), false);
         }
-        if let Some(t) = f.error.as_deref().or((f.packs.is_empty()).then_some(if f.loading { "Searching…" } else { "No packs found" })) {
+        if let Some(m) = f.matches.get(self.packs.cursor) {
+            ui.text_ex(&m.join("  ·  "), col(1316.0), 1050.0, 20.0, WHITE, Align::Center, Some(1125.0 * k), false);
+        }
+        let none = if f.by_song && !f.query.is_empty() { "No packs with a song by that name" } else { "No packs found" };
+        if let Some(t) = f.error.as_deref().or((f.packs.is_empty()).then_some(if f.loading { "Searching…" } else { none })) {
             ui.text_ex(t, col(1316.0), 560.0, 36.0, WHITE, Align::Center, Some(1060.0 * k), false);
         }
         acts
     }
 }
 
+/// A row's matching song, and how many more there are.
+fn match_label(songs: &[String]) -> Option<String> {
+    let first = songs.first()?;
+    Some(match songs.len() {
+        1 => first.clone(),
+        n => format!("+{}  {first}", n - 1),
+    })
+}
+
 enum PackAct {
     Tag(String),
+    Songs(bool),
     Mode,
     TagPage(usize),
     Reset,

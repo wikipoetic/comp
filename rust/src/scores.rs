@@ -387,7 +387,8 @@ fn esc(s: &str) -> String {
 /// The installs' Etterna.xml files that hold this player's scores: the
 /// profile's own, and the one with the same id in the Etterna install next
 /// to comp. Ids are just numbers (00000000), so Etterna's counts only when
-/// it is the same player by name, or comp's profile has no scores yet.
+/// it is the same player by name or EtternaOnline login, or comp's profile
+/// has no scores yet.
 fn install_files(cfg: &GameConfig) -> Vec<PathBuf> {
     let own = cfg.profile.dir.join("Etterna.xml");
     let mut v = vec![own.clone()];
@@ -398,11 +399,27 @@ fn install_files(cfg: &GameConfig) -> Vec<PathBuf> {
     if file != own && file.is_file() {
         let name = |dir: &Path| crate::config::ini::Ini::load(&dir.join("Editable.ini")).ok().and_then(|i| i.get("Editable", "DisplayName").map(|n| n.trim().to_lowercase())).filter(|n| !n.is_empty());
         let empty = !crate::config::read_text(&own).is_ok_and(|x| x.contains("<Score Key="));
-        if shares_scores(empty, name(&cfg.profile.dir).as_deref(), name(&other).as_deref()) {
+        let login = cfg.profile.online_user.as_ref().map(|u| u.trim().to_lowercase()).filter(|u| !u.is_empty());
+        let same_login = login.is_some_and(|u| logins(&other).contains(&u));
+        if same_login || shares_scores(empty, name(&cfg.profile.dir).as_deref(), name(&other).as_deref()) {
             v.push(file);
         }
     }
     v
+}
+
+/// The EtternaOnline user names a profile's themes saved (each theme keeps
+/// its own <theme>_settings/playerConfig.lua).
+fn logins(profile: &Path) -> Vec<String> {
+    let Ok(dirs) = std::fs::read_dir(profile) else { return Vec::new() };
+    dirs.flatten()
+        .filter_map(|d| crate::config::read_text(d.path().join("playerConfig.lua")).ok())
+        .filter_map(|t| match crate::lua::parse_return(&t)? {
+            crate::lua::LuaValue::Table(root) => root.get("UserName").and_then(|v| v.as_str()).map(|u| u.trim().to_lowercase()),
+            _ => None,
+        })
+        .filter(|u| !u.is_empty())
+        .collect()
 }
 
 fn shares_scores(own_empty: bool, own_name: Option<&str>, other_name: Option<&str>) -> bool {
@@ -442,6 +459,17 @@ mod tests {
         assert!(shares_scores(false, Some("a"), Some("a")));
         assert!(!shares_scores(false, Some("a"), Some("b")));
         assert!(!shares_scores(false, None, None));
+    }
+
+    #[test]
+    fn logins_are_read_from_every_theme() {
+        let dir = std::env::temp_dir().join(format!("etterna-rs-logins-{}", std::process::id()));
+        for (t, u) in [("A_settings", "Someone"), ("B_settings", "")] {
+            std::fs::create_dir_all(dir.join(t)).unwrap();
+            std::fs::write(dir.join(t).join("playerConfig.lua"), format!("return {{ UserName= \"{u}\", }}")).unwrap();
+        }
+        assert_eq!(logins(&dir), ["someone"]);
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]

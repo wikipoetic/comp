@@ -3,10 +3,11 @@
 //! mania-tracker's dan-calc (MIT) at a rate. dan-calc takes a good part of a
 //! second per chart and rate, so it runs on worker threads:
 //!
-//! - the live queue: two workers, newest request first (what is on screen),
-//!   at most 200 waiting;
-//! - the index queue: half the cores, a song's charts at the index anchors,
-//!   oldest first, idle during gameplay.
+//! - the live queue: two workers, urgent requests first (the chart being
+//!   played), then newest first (what is on screen), at most 200 waiting;
+//!   background requests wait out gameplay;
+//! - the index queue: a quarter of the cores, a song's charts at the index
+//!   anchors, oldest first, idle during gameplay.
 
 use crate::chart::{NoteKind, Song};
 use std::collections::{HashMap, VecDeque};
@@ -33,6 +34,16 @@ pub struct DanOut {
     pub tiles: String,
     /// why there is no dan
     pub error: String,
+}
+
+const NOT_LOADED: &str = "chart not loaded";
+const PANICKED: &str = "dan-calc panicked";
+
+impl DanOut {
+    /// no verdict on the chart itself: worth asking again another time
+    pub fn failed(&self) -> bool {
+        self.error == NOT_LOADED || self.error == PANICKED
+    }
 }
 
 /// C++ ostream's default formatting (%g, 6 significant digits).
@@ -111,7 +122,7 @@ pub fn estimate(osu: &str, rate: f64) -> DanOut {
             }
         }
         Ok(Err(err)) => out.error = err.0,
-        Err(_) => out.error = "dan-calc panicked".into(),
+        Err(_) => out.error = PANICKED.into(),
     }
     out
 }
@@ -130,6 +141,39 @@ struct LiveJob {
     key: String,
     dir: PathBuf,
     rate: f64,
+    /// asked by gameplay or its results: runs first, and during gameplay
+    urgent: bool,
+}
+
+/// The newest urgent job, else the newest one unless those are held.
+fn next_job(jobs: &mut VecDeque<LiveJob>, hold: bool) -> Option<LiveJob> {
+    match jobs.iter().rposition(|j| j.urgent) {
+        Some(i) => jobs.remove(i),
+        None if hold => None,
+        None => jobs.pop_back(),
+    }
+}
+
+/// Makes a waiting job urgent; false when it is urgent already or not waiting.
+fn promote_in(jobs: &mut VecDeque<LiveJob>, id: u64) -> bool {
+    match jobs.iter_mut().find(|j| j.id == id && !j.urgent) {
+        Some(j) => {
+            j.urgent = true;
+            true
+        }
+        None => false,
+    }
+}
+
+/// Keeps the queue short (old requests are for charts scrolled past),
+/// background jobs going first. Returns the ids dropped.
+fn trim(jobs: &mut VecDeque<LiveJob>) -> Vec<u64> {
+    let mut dropped = Vec::new();
+    while jobs.len() > 200 {
+        let i = jobs.iter().position(|j| !j.urgent).unwrap_or(0);
+        dropped.extend(jobs.remove(i).map(|j| j.id));
+    }
+    dropped
 }
 
 #[derive(Default)]
@@ -150,13 +194,19 @@ fn live() -> &'static Live {
             let _ = std::thread::Builder::new().name("dan-calc".into()).spawn(move || loop {
                 let job = {
                     let mut jobs = q.jobs.lock().unwrap_or_else(|e| e.into_inner());
-                    while jobs.is_empty() {
-                        jobs = q.signal.wait(jobs).unwrap_or_else(|e| e.into_inner());
+                    loop {
+                        let hold = crate::downloads::IN_GAMEPLAY.load(Ordering::Relaxed);
+                        if let Some(job) = next_job(&mut jobs, hold) {
+                            break job;
+                        }
+                        jobs = if jobs.is_empty() {
+                            q.signal.wait(jobs).unwrap_or_else(|e| e.into_inner())
+                        } else {
+                            // held for gameplay, whose end sends no signal: look again shortly
+                            q.signal.wait_timeout(jobs, std::time::Duration::from_millis(250)).unwrap_or_else(|e| e.into_inner()).0
+                        };
                     }
-                    // newest first: what is on screen right now
-                    jobs.pop_back()
                 };
-                let Some(job) = job else { continue };
                 let cached = q.texts.lock().unwrap_or_else(|e| e.into_inner()).get(&job.key).cloned();
                 let text = cached.or_else(|| {
                     let t = song_as_osu(&job.dir, std::slice::from_ref(&job.key)).pop().and_then(|(_, t)| t).map(Arc::new)?;
@@ -169,7 +219,7 @@ fn live() -> &'static Live {
                 });
                 let out = match text {
                     Some(t) => estimate(&t, job.rate),
-                    None => DanOut { error: "chart not loaded".into(), ..Default::default() },
+                    None => DanOut { error: NOT_LOADED.into(), ..Default::default() },
                 };
                 q.ready.lock().unwrap_or_else(|e| e.into_inner()).push((job.id, out));
             });
@@ -179,19 +229,23 @@ fn live() -> &'static Live {
 }
 
 /// comp_dan_request: the chart `key` of the song at `dir`, at `rate`; the
-/// result comes back from `poll` with `id`. Returns the ids of requests
-/// dropped to make room.
-pub fn request(id: u64, key: &str, dir: &Path, rate: f64) -> Vec<u64> {
+/// result comes back from `poll` with `id`. `urgent` ones run first and
+/// during gameplay. Returns the ids of requests dropped to make room.
+pub fn request(id: u64, key: &str, dir: &Path, rate: f64, urgent: bool) -> Vec<u64> {
     let q = live();
     let mut jobs = q.jobs.lock().unwrap_or_else(|e| e.into_inner());
-    // keep the queue short: old requests are for charts scrolled past
-    let mut dropped = Vec::new();
-    while jobs.len() > 200 {
-        dropped.extend(jobs.pop_front().map(|j| j.id));
-    }
-    jobs.push_back(LiveJob { id, key: key.to_string(), dir: dir.to_path_buf(), rate });
+    let dropped = trim(&mut jobs);
+    jobs.push_back(LiveJob { id, key: key.to_string(), dir: dir.to_path_buf(), rate, urgent });
     q.signal.notify_one();
     dropped
+}
+
+/// Makes the still waiting request `id` urgent.
+pub fn promote(id: u64) {
+    let q = live();
+    if promote_in(&mut q.jobs.lock().unwrap_or_else(|e| e.into_inner()), id) {
+        q.signal.notify_one();
+    }
 }
 
 /// comp_dan_poll: finished estimates.
@@ -225,8 +279,9 @@ struct IndexQueue {
 fn index_queue() -> &'static IndexQueue {
     static Q: OnceLock<&'static IndexQueue> = OnceLock::new();
     Q.get_or_init(|| {
-        // half the cores: the game's own threads keep theirs
-        let workers = std::thread::available_parallelism().map(|n| n.get() / 2).unwrap_or(2).clamp(1, 8);
+        // a quarter of the cores: some estimates start two threads of their
+        // own, and the game's threads keep theirs
+        let workers = std::thread::available_parallelism().map(|n| n.get() / 4).unwrap_or(2).clamp(1, 6);
         let q: &'static IndexQueue = Box::leak(Box::new(IndexQueue {
             jobs: Mutex::new(VecDeque::new()),
             ready: Mutex::new(Vec::new()),
@@ -320,5 +375,33 @@ mod tests {
         assert_eq!(g6(60000.0 / 120.0), "500");
         assert_eq!(g6(60000.0 / 7.0), "8571.43");
         assert_eq!(g6(0.5), "0.5");
+    }
+
+    fn queue(jobs: &[(u64, bool)]) -> VecDeque<LiveJob> {
+        jobs.iter().map(|&(id, urgent)| LiveJob { id, key: String::new(), dir: PathBuf::new(), rate: 1.0, urgent }).collect()
+    }
+
+    #[test]
+    fn queue_priority() {
+        let mut q = queue(&[(1, false), (2, true), (3, false)]);
+        // held: only the urgent one runs, past the newer background job
+        assert_eq!(next_job(&mut q, true).map(|j| j.id), Some(2));
+        assert!(next_job(&mut q, true).is_none());
+        assert_eq!(q.len(), 2);
+        // released: newest first
+        assert_eq!(next_job(&mut q, false).map(|j| j.id), Some(3));
+        assert_eq!(next_job(&mut q, false).map(|j| j.id), Some(1));
+    }
+
+    #[test]
+    fn queue_promotion_and_trim() {
+        let mut q = queue(&[(1, false), (2, false)]);
+        assert!(promote_in(&mut q, 1));
+        assert!(!promote_in(&mut q, 1));
+        assert!(!promote_in(&mut q, 9));
+        assert_eq!(next_job(&mut q, true).map(|j| j.id), Some(1));
+        let mut q = queue(&(0..202u64).map(|i| (i, i == 0)).collect::<Vec<_>>());
+        assert_eq!(trim(&mut q), vec![1, 2]);
+        assert_eq!(q.front().map(|j| j.id), Some(0));
     }
 }

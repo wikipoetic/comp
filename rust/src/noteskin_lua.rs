@@ -3,7 +3,7 @@
 //! (`M.Load`, per-column files, other heads in Reverse, blank parts), which
 //! file names alone can't tell. The Lua side is noteskin_prelude.lua.
 
-use mlua::{Function, Lua};
+use mlua::{Function, Lua, Table};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -13,8 +13,19 @@ const MAX_STEPS: u32 = 40_000_000;
 
 /// What an element draws: its pictures, bottom first (none: blank).
 pub struct Drawn {
-    pub pictures: Vec<PathBuf>,
+    pub pictures: Vec<Picture>,
     pub rotation: f32,
+}
+
+pub struct Picture {
+    /// The picture, or a model's meshes.
+    pub path: PathBuf,
+    /// A model's materials.
+    pub materials: Option<PathBuf>,
+    /// The frames it names and how long each stays (none: all, evenly).
+    pub states: Vec<(u32, f32)>,
+    /// Pressing the key hides it.
+    pub press_hides: bool,
 }
 
 /// File lookups the Lua needs, over the skin's folders (skin first).
@@ -60,8 +71,18 @@ impl SkinLua {
     }
 
     pub fn part(&self, button: &str, element: &str, reverse: bool) -> mlua::Result<Drawn> {
-        let (pictures, rotation): (Vec<String>, f32) = self.part.call((button, element, reverse))?;
-        Ok(Drawn { pictures: pictures.into_iter().map(PathBuf::from).collect(), rotation })
+        let (list, rotation): (Vec<Table>, f32) = self.part.call((button, element, reverse))?;
+        let mut pictures = Vec::new();
+        for t in list {
+            let (frames, delays): (Vec<u32>, Vec<f32>) = (t.get("frames")?, t.get("delays")?);
+            pictures.push(Picture {
+                path: PathBuf::from(t.get::<String>("path")?),
+                materials: t.get::<Option<String>>("materials")?.map(PathBuf::from),
+                states: frames.into_iter().zip(delays).collect(),
+                press_hides: t.get("press_hides")?,
+            });
+        }
+        Ok(Drawn { pictures, rotation })
     }
 }
 

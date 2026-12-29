@@ -46,6 +46,11 @@ fn open_own(name: &str) -> Option<rusqlite::Connection> {
     std::fs::create_dir_all(&dir).ok()?;
     let db = rusqlite::Connection::open(dir.join(name)).ok()?;
     let _ = db.busy_timeout(std::time::Duration::from_secs(2));
+    // WAL with synchronous NORMAL: commits on the render thread don't wait
+    // for the disk; else the defaults stay
+    if db.query_row("PRAGMA journal_mode=WAL", [], |r| r.get::<_, String>(0)).is_ok_and(|m| m.eq_ignore_ascii_case("wal")) {
+        let _ = db.execute_batch("PRAGMA synchronous=NORMAL");
+    }
     Some(db)
 }
 
@@ -63,8 +68,6 @@ struct Store {
     pending: HashSet<(String, i32)>,
     requests: HashMap<u64, (String, i32)>,
     next_id: u64,
-    /// the port's comp_stats.db
-    own: Option<rusqlite::Connection>,
     /// the player's 4K clears for D.estimate (keys = 4, not failed, valid, no CC)
     plays: Vec<(PlayIn, i64)>,
     plays_gen: u64,
@@ -77,6 +80,13 @@ struct Store {
 fn store() -> MutexGuard<'static, Store> {
     static STORE: OnceLock<Mutex<Store>> = OnceLock::new();
     STORE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The port's comp_stats.db, under its own lock: a commit never holds up the
+/// store (never take both at once).
+fn own_db() -> MutexGuard<'static, Option<rusqlite::Connection>> {
+    static OWN: Mutex<Option<rusqlite::Connection>> = Mutex::new(None);
+    OWN.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn parse_skill(dan: f64, skill: &str) -> Option<ChartDan> {
@@ -100,22 +110,28 @@ pub fn pump() -> bool {
     if done.is_empty() {
         return false;
     }
+    let mut rows = Vec::new();
     let mut st = store();
-    let st = &mut *st;
-    let tx = st.own.as_mut().and_then(|db| db.transaction().ok());
     for (id, r) in done {
         let Some((key, rk)) = st.requests.remove(&id) else { continue };
         st.pending.remove(&(key.clone(), rk));
         // CHART_DAN_VERSION rows: "family|tile,tile", "none|" for no dan
         let (dan, skill) = if r.ok { (r.raw_dan, format!("{}|{}", if r.ln { "ln" } else { "rice" }, r.tiles)) } else { (0.0, "none|".to_string()) };
-        if let Some(tx) = &tx {
-            let _ = tx.execute("INSERT OR REPLACE INTO chart_dan VALUES (?1, ?2, ?3, ?4, ?5)", rusqlite::params![key, rk as f64 / 100.0, dan, skill, CHART_DAN_VERSION]);
-        }
-        st.by_key.insert((key, rk), parse_skill(dan, &skill));
+        st.by_key.insert((key.clone(), rk), parse_skill(dan, &skill));
         st.gen += 1;
+        // a failure is remembered for this session only, not saved
+        if !r.failed() {
+            rows.push((key, rk, dan, skill));
+        }
     }
-    if let Some(tx) = tx {
-        let _ = tx.commit();
+    drop(st);
+    if let Some(db) = own_db().as_mut() {
+        if let Ok(tx) = db.transaction() {
+            for (key, rk, dan, skill) in rows {
+                let _ = tx.execute("INSERT OR REPLACE INTO chart_dan VALUES (?1, ?2, ?3, ?4, ?5)", rusqlite::params![key, rk as f64 / 100.0, dan, skill, CHART_DAN_VERSION]);
+            }
+            let _ = tx.commit();
+        }
     }
     true
 }
@@ -126,8 +142,14 @@ pub fn cached(key: &str, rate: f32) -> Option<ChartDan> {
 }
 
 /// D.chartDan: the known dan, else asks dan-calc for it (the chart `key` of
-/// the song at `dir`) and returns None until it is in.
+/// the song at `dir`) and returns None until it is in. This one is for the
+/// chart being played: it is worked out first, also during gameplay.
 pub fn want(key: &str, rate: f32, dir: &Path) -> Option<ChartDan> {
+    ask(key, rate, dir, true)
+}
+
+/// `want`, or (not `urgent`) a background request that waits out gameplay.
+fn ask(key: &str, rate: f32, dir: &Path, urgent: bool) -> Option<ChartDan> {
     if key.is_empty() {
         return None;
     }
@@ -141,10 +163,15 @@ pub fn want(key: &str, rate: f32, dir: &Path) -> Option<ChartDan> {
         let id = st.next_id;
         st.requests.insert(id, slot.clone());
         // requests pushed out of the queue can be asked again
-        for old in crate::dancalc::request(id, key, dir, slot.1 as f64 / 100.0) {
+        for old in crate::dancalc::request(id, key, dir, slot.1 as f64 / 100.0, urgent) {
             if let Some(s) = st.requests.remove(&old) {
                 st.pending.remove(&s);
             }
+        }
+    } else if urgent {
+        // already asked in the background: move it up
+        if let Some((&id, _)) = st.requests.iter().find(|(_, s)| **s == slot) {
+            crate::dancalc::promote(id);
         }
     }
     None
@@ -242,9 +269,9 @@ impl Dans {
         {
             let mut st = store();
             st.by_key = by_key;
-            st.own = own;
             st.gen += 1;
         }
+        *own_db() = own;
         Dans {
             badges: badge_dir(cfg),
             comp_index: cfg.game_dir.join("Cache").join("comp_dan_index.db"),
@@ -263,9 +290,10 @@ impl Dans {
         cached(key, rate)
     }
 
-    /// D.chartDan: known, else worked out in the background.
+    /// D.chartDan: known, else worked out in the background (not during
+    /// gameplay).
     pub fn want(&self, key: &str, rate: f32, dir: &Path) -> Option<ChartDan> {
-        want(key, rate, dir)
+        ask(key, rate, dir, false)
     }
 
     /// Rice charts with a dan, (chartkey, rate, dan), by chartkey: what
@@ -364,7 +392,7 @@ impl Dans {
         for _ in 0..4 {
             let Some((key, rate)) = self.warm.pop() else { break };
             if let Some(dir) = self.builder.dirs.get(&key) {
-                want(&key, rate, dir);
+                ask(&key, rate, dir, false);
             }
         }
         if self.warm.is_empty() {

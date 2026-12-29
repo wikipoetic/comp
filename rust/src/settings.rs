@@ -80,6 +80,8 @@ pub struct Settings {
     /// highlighted choice in a MultiChoice row
     sub: usize,
     typing: Option<Typing>,
+    /// the noteskin, while its row is selected
+    preview: crate::skin_preview::SkinPreview,
     /// last message (SCREENMAN:SystemMessage) and when it came
     msg: Option<(String, f64)>,
 }
@@ -802,7 +804,7 @@ fn pages() -> Vec<Page> {
             |c, _, _| with_mods(c, |m| m.reverse = if m.reverse >= 0.5 { 0.0 } else { 1.0 }),
         ),
         opt(
-            "Noteskin",
+            NOTESKIN,
             "Skin of the notes.",
             "mods",
             Box::new(|c| c.modifiers.noteskin.clone().unwrap_or_else(|| "default".into()).to_uppercase()),
@@ -1238,6 +1240,7 @@ const VALUE: f32 = 12.0 + 303.25;
 /// maxChoicesVisibleMultiChoice
 const MULTI_VISIBLE: usize = 4;
 const MSG_SECONDS: f64 = 4.0;
+const NOTESKIN: &str = "Noteskin";
 
 /// Where each visible choice of a MultiChoice row sits: (index, x, width).
 fn multi_layout(ui: &Ui, names: &[&str], sub: usize) -> Vec<(usize, f32, f32)> {
@@ -1263,7 +1266,16 @@ impl Settings {
     pub fn new() -> Settings {
         let pages = pages();
         let n = pages.len();
-        Settings { pages, page: 0, open: vec![0; n], cursor: 1, scroll: 0, sub: 0, typing: None, msg: None }
+        let mut s = Settings { pages, page: 0, open: vec![0; n], cursor: 1, scroll: 0, sub: 0, typing: None, preview: Default::default(), msg: None };
+        // ETTERNA_RS_ROW=<title> starts on that row (for checks)
+        if let Ok(row) = std::env::var("ETTERNA_RS_ROW") {
+            let at = s.pages.iter().enumerate().find_map(|(p, page)| page.cats.iter().enumerate().find_map(|(c, cat)| Some((p, c, cat.opts.iter().position(|o| o.title == row)?))));
+            if let Some((p, c, o)) = at {
+                (s.page, s.open[p]) = (p, c);
+                s.cursor = s.lines().iter().position(|l| *l == Line::Opt(c, o)).unwrap_or(1);
+            }
+        }
+        s
     }
 
     /// Show these plugins in their category.
@@ -1345,6 +1357,7 @@ impl Settings {
             self.input(ui, cfg, up, down, left, right, ok, back, &mut out);
         }
         self.draw(ui, cfg);
+        self.draw_noteskin(ui, cfg);
         out
     }
 
@@ -1505,6 +1518,20 @@ impl Settings {
         if back && self.typing.is_none() {
             out.close = true;
         }
+    }
+
+    /// The noteskin between the panel and the wheel, while its row is selected.
+    fn draw_noteskin(&mut self, ui: &Ui, cfg: &GameConfig) {
+        use crate::skin_preview::{H, W};
+        let on = matches!(self.lines().get(self.cursor), Some(Line::Opt(c, o)) if self.pages[self.page].cats[*c].opts[*o].title == NOTESKIN);
+        if !on {
+            return self.preview.hide();
+        }
+        let x = if ui.look.kind == crate::look::Kind::TilDeath { left(ui) + PW + 16.0 } else { left(ui) - 16.0 - W };
+        let row = ROWS_Y + PITCH * (self.cursor.saturating_sub(self.scroll) as f32 + 0.5);
+        let y = (row - H / 2.0).clamp(PY + 8.0, PY + size(ui).0 - H - 8.0);
+        let name = cfg.modifiers.noteskin.clone().unwrap_or_else(|| "default".into());
+        self.preview.draw(ui, cfg, &name, x, y);
     }
 
     fn draw(&self, ui: &Ui, cfg: &GameConfig) {

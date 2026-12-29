@@ -10,10 +10,14 @@
 //! `PartsToRotate`, `ButtonRedir`/`RedirTable` tables.
 
 use crate::lua::{self, LuaValue};
+use crate::note_model::Model;
+use macroquad::texture::Image;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use crate::noteskin_lua::Picture;
+use std::rc::Rc;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct SpriteSpec {
     pub path: PathBuf,
     /// Frame grid from the file name ("1x8" = 1 column, 8 rows).
@@ -25,6 +29,48 @@ pub struct SpriteSpec {
     /// Size of a frame in noteskin units (a column is 64), from the name's
     /// "(res WxH)" / "(doubleres)" or the picture; None: one column wide.
     pub units: Option<(f32, f32)>,
+    /// Beats the frames take to go round; None: 1, Some(0): they stay still.
+    pub length: Option<f32>,
+    /// The frames shown and for how long each; empty: all, evenly.
+    pub states: Vec<(u32, f32)>,
+    /// A 3D note: `path` only names it, the sheet is painted from this.
+    pub model: Option<Rc<Model>>,
+}
+
+impl SpriteSpec {
+    /// The whole sheet.
+    pub fn image(&self) -> Option<Image> {
+        match &self.model {
+            Some(m) => Some(m.paint()),
+            None => crate::osk::load_image(&self.path),
+        }
+    }
+
+    /// The frame shown at `beat`.
+    pub fn frame(&self, beat: f32) -> u32 {
+        // a model's rows are its colours, its columns the movement; a
+        // coloured sheet's frames are colours only
+        let n = match &self.model {
+            Some(_) => self.cols,
+            None if self.color_spacing_y > 0.0 => return 0,
+            None => self.cols * self.rows,
+        }
+        .max(1);
+        let length = self.length.unwrap_or(1.0);
+        let into = if length > 0.0 { (beat / length).rem_euclid(1.0) } else { 0.0 };
+        let total: f32 = self.states.iter().map(|s| s.1).sum();
+        if total <= 0.0 {
+            return self.states.first().map(|s| s.0).unwrap_or((into * n as f32) as u32) % n;
+        }
+        let mut left = into * total;
+        for (f, d) in &self.states {
+            if left < *d {
+                return f % n;
+            }
+            left -= d;
+        }
+        self.states[self.states.len() - 1].0 % n
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -32,6 +78,8 @@ pub struct Part {
     pub sprite: Option<SpriteSpec>,
     /// Second sprite (receptor press overlay).
     pub overlay: Option<SpriteSpec>,
+    /// The press overlay is shown instead of the first sprite, not over it.
+    pub overlay_replaces: bool,
     pub rotation: f32,
 }
 
@@ -190,7 +238,8 @@ fn frame_units(file: &Path, cols: u32, rows: u32, doubleres: bool) -> Option<(f3
 
 struct Resolver {
     dirs: Vec<SkinDir>,
-    color_spacing_y: BTreeMap<String, f32>,
+    /// [NoteDisplay]'s numbers, names in lower case.
+    metrics: BTreeMap<String, f32>,
 }
 
 /// The skin's folders as its Lua looks files up (GetPathFromDirAndFile).
@@ -200,6 +249,8 @@ struct LuaFiles {
 }
 
 /// The file called `want` ("down tap note"): scripts, pictures, then redirs.
+/// Etterna takes any file whose name starts so ("_Down Go Receptor Go 2x1" for
+/// "_down go receptor"); one with just that name goes first.
 fn pick(files: &[PathBuf], want: &str) -> Option<PathBuf> {
     let rank = |p: &PathBuf| match p.extension().map(|e| e.to_string_lossy().to_lowercase()).as_deref() {
         Some("lua") => Some(0),
@@ -208,13 +259,24 @@ fn pick(files: &[PathBuf], want: &str) -> Option<PathBuf> {
         Some("ini") | None => None,
         _ => Some(3),
     };
-    let named = |f: &PathBuf| split_name(f).0 == want || f.file_name().is_some_and(|n| n.to_string_lossy().to_lowercase() == want);
-    files.iter().filter(|f| named(f)).filter_map(|f| Some((rank(f)?, f))).min_by_key(|(r, _)| *r).map(|(_, f)| f.clone())
+    let named = |f: &PathBuf| {
+        let file = f.file_name()?.to_string_lossy().to_lowercase();
+        let name = split_name(f).0;
+        if name == want || file == want { Some(0) } else { (name.starts_with(want) || file.starts_with(want)).then_some(1) }
+    };
+    files.iter().filter_map(|f| Some(((named(f)?, rank(f)?), f))).min_by_key(|(r, _)| *r).map(|(_, f)| f.clone())
 }
 
 impl LuaFiles {
     fn named(&self, name: &str) -> Option<PathBuf> {
-        let want = name.trim().to_lowercase();
+        let want = name.trim().to_lowercase().replace('\\', "/");
+        if want.is_empty() {
+            return None;
+        }
+        // "model/note.txt": in a folder of the skin
+        if let Some((sub, file)) = want.rsplit_once('/') {
+            return self.dirs.iter().find_map(|(d, _)| pick(&SkinDir::new(d.join(sub), false)?.files, file));
+        }
         self.dirs.iter().find_map(|(_, files)| pick(files, &want))
     }
 
@@ -337,8 +399,7 @@ impl Resolver {
 
     fn spec(&self, found: (PathBuf, u32, u32, bool), element: &str) -> SpriteSpec {
         let (path, cols, rows, doubleres) = found;
-        let key = element.replace(' ', "").to_lowercase();
-        let mut spacing = self.color_spacing_y.get(&key).copied().unwrap_or(0.0);
+        let mut spacing = self.metric(element, "NoteColorTextureCoordSpacingY").unwrap_or(0.0);
         if spacing > 0.0 {
             // the metric counts in Etterna's texture, padded to a power of two
             if let Some((_, h)) = crate::osk::pic_size(&path) {
@@ -346,7 +407,41 @@ impl Resolver {
             }
         }
         let units = frame_units(&path, cols, rows, doubleres);
-        SpriteSpec { path, cols, rows, color_spacing_y: spacing, units }
+        SpriteSpec { path, cols, rows, color_spacing_y: spacing, units, length: self.metric(element, "AnimationLength"), ..Default::default() }
+    }
+
+    /// NoteDisplay's `name` for `element` ("Tap Note").
+    fn metric(&self, element: &str, name: &str) -> Option<f32> {
+        self.metrics.get(&format!("{}{name}", element.replace(' ', "")).to_lowercase()).copied()
+    }
+
+    /// What the Lua says is drawn.
+    fn picture(&self, p: Picture, element: &str) -> Option<SpriteSpec> {
+        if let Some(materials) = &p.materials {
+            let mut m = Model::load(&p.path, materials)?;
+            let n = |k: &str| self.metric(element, k).unwrap_or(0.0);
+            m.spacing = [n("NoteColorTextureCoordSpacingX"), n("NoteColorTextureCoordSpacingY")];
+            if m.spacing != [0.0, 0.0] {
+                m.colors = (self.metric(element, "NoteColorCount").unwrap_or(8.0) as u32).clamp(1, 16);
+            }
+            let mut path = p.path.clone().into_os_string();
+            // heads usually are the tap note's model again: one sheet does
+            path.push(format!("#{}x{:?}", m.colors, m.spacing));
+            return Some(SpriteSpec {
+                path: path.into(),
+                cols: m.steps(),
+                rows: m.colors,
+                color_spacing_y: if m.colors > 1 { 1.0 / m.colors as f32 } else { 0.0 },
+                units: Some(m.units()),
+                length: self.metric(element, "AnimationLength"),
+                states: Vec::new(),
+                model: Some(Rc::new(m)),
+            });
+        }
+        let (_, c, r, dbl) = split_name(&p.path);
+        let mut s = self.spec((p.path, c, r, dbl), element);
+        s.states = p.states;
+        Some(s)
     }
 }
 
@@ -438,7 +533,7 @@ impl NoteSkinSpec {
         dirs.extend(SkinDir::new(root.join("common").join("common"), true));
 
         // metrics.ini: the skin overrides its fallbacks
-        let mut color_spacing_y = BTreeMap::new();
+        let mut metrics = BTreeMap::new();
         let mut flashes: [Option<Flash>; 6] = [None; 6];
         let mut hold_body_tail_offset = 0.0;
         let mut let_go_gray = 0.25;
@@ -461,10 +556,8 @@ impl NoteSkinSpec {
                 }
                 if let Some(sec) = ini.section("NoteDisplay") {
                     for (k, v) in sec {
-                        if let Some(el) = k.strip_suffix("NoteColorTextureCoordSpacingY") {
-                            if let Ok(f) = v.trim().split_whitespace().next().unwrap_or("").parse::<f32>() {
-                                color_spacing_y.insert(el.to_lowercase(), f);
-                            }
+                        if let Ok(f) = v.split_whitespace().next().unwrap_or("").parse::<f32>() {
+                            metrics.insert(k.to_lowercase(), f);
                         }
                     }
                 }
@@ -481,7 +574,7 @@ impl NoteSkinSpec {
         let has_rotate_table = rotate.is_some();
 
         let script = run_lua(&dirs);
-        let resolver = Resolver { dirs, color_spacing_y };
+        let resolver = Resolver { dirs, metrics };
         // what the Lua draws for the first of `elements` with a picture; a
         // part without one is blank, None: it couldn't say
         let drawn = |button: &str, elements: &[&str]| -> Option<Part> {
@@ -490,11 +583,9 @@ impl NoteSkinSpec {
             for el in elements {
                 let Ok(d) = script.part(button, el, reverse) else { continue };
                 let key = el.replace(" Active", "");
-                let mut pics = d.pictures.into_iter().map(|p: PathBuf| {
-                    let (_, c, r, dbl) = split_name(&p);
-                    resolver.spec((p, c, r, dbl), &key)
-                });
-                let part = Part { sprite: pics.next(), overlay: pics.next(), rotation: d.rotation };
+                let overlay_replaces = d.pictures.first().is_some_and(|p| p.press_hides);
+                let mut pics = d.pictures.into_iter().filter_map(|p| resolver.picture(p, &key));
+                let part = Part { sprite: pics.next(), overlay: pics.next(), overlay_replaces, rotation: d.rotation };
                 if part.sprite.is_some() {
                     return Some(part);
                 }
@@ -545,10 +636,10 @@ impl NoteSkinSpec {
                         let spec_el = el.replace(" Active", "").replace(" Inactive", "");
                         let sprite = resolver.spec(first.clone(), &spec_el);
                         let overlay = found.get(1).map(|f| resolver.spec(f.clone(), &spec_el));
-                        return Part { sprite: Some(sprite), overlay, rotation: rot_for(button, rot_part) };
+                        return Part { sprite: Some(sprite), overlay, rotation: rot_for(button, rot_part), ..Default::default() };
                     }
                 }
-                Part { sprite: None, overlay: None, rotation: rot_for(button, rot_part) }
+                Part { rotation: rot_for(button, rot_part), ..Default::default() }
             };
             let part = |lua: &[&str], elements: &[&str], rot_part: &str| drawn(button, lua).unwrap_or_else(|| get(elements, rot_part));
             columns.push(ColumnSkin {
@@ -659,6 +750,62 @@ return M"#;
         assert_eq!(c.tap.sprite.as_ref().unwrap().units, Some((90.0, 90.0)));
         assert_eq!(name(&NoteSkinSpec::load(&dir, &["Left"], false).columns[0].hold_head.sprite), "_left note");
         std::fs::remove_dir_all(base).ok();
+    }
+
+    #[test]
+    fn finds_files_by_how_they_start() {
+        let files: Vec<PathBuf> = ["a/_Down Go Receptor Go 2x1.png", "a/_down tap note model.txt", "a/_Down Tap Note 1x8.png"].iter().map(PathBuf::from).collect();
+        let name = |w: &str| pick(&files, w).map(|p| p.file_name().unwrap().to_string_lossy().into_owned());
+        assert_eq!(name("_down go receptor").as_deref(), Some("_Down Go Receptor Go 2x1.png"));
+        assert_eq!(name("_down tap note").as_deref(), Some("_Down Tap Note 1x8.png"));
+        assert_eq!(name("_down tap note model").as_deref(), Some("_down tap note model.txt"));
+        assert_eq!(name("_up tap note"), None);
+    }
+
+    #[test]
+    fn frames() {
+        let s = SpriteSpec { cols: 2, rows: 1, ..Default::default() };
+        assert_eq!([s.frame(0.4), s.frame(0.6), s.frame(1.1)], [0, 1, 0]);
+        let s = SpriteSpec { states: vec![(0, 0.2), (1, 0.8)], ..s };
+        assert_eq!([s.frame(0.1), s.frame(0.3), s.frame(5.9)], [0, 1, 1]);
+        let s = SpriteSpec { states: vec![(0, 1.0)], rows: 8, ..s };
+        assert_eq!(s.frame(0.9), 0, "one frame named: it stays");
+        let s = SpriteSpec { states: vec![], length: Some(0.0), ..s };
+        assert_eq!(s.frame(0.9), 0);
+    }
+
+    /// Every installed noteskin finds its notes and receptors.
+    #[test]
+    #[ignore]
+    fn installed_skins_are_whole() {
+        let root = PathBuf::from(std::env::var("OSK_TEST_GAME_DIR").expect("OSK_TEST_GAME_DIR")).join("NoteSkins");
+        let out = std::env::var("SKIN_SHEET_DIR").ok().map(PathBuf::from);
+        let mut bad = Vec::new();
+        for style in crate::style::STYLES {
+            for n in crate::config::list_dirs(&root.join(style.game)) {
+                let dir = root.join(style.game).join(&n);
+                let spec = NoteSkinSpec::load(&dir, &style.buttons(), false);
+                if let Some(s) = spec.columns[0].tap.sprite.as_ref().filter(|s| s.model.is_some()) {
+                    let t = std::time::Instant::now();
+                    s.image();
+                    println!("{n}: painted in {:?}", t.elapsed());
+                }
+                for (b, c) in style.buttons().iter().zip(&spec.columns) {
+                    for (what, p) in [("tap", &c.tap), ("receptor", &c.receptor), ("head", &c.hold_head), ("body", &c.hold_body), ("mine", &c.mine), ("lift", &c.lift), ("roll", &c.roll_head)] {
+                        let img = p.sprite.as_ref().and_then(|s| s.image());
+                        println!("{}/{n} {b} {what}: {:?}", style.keymode, p.sprite.as_ref().map(|s| (s.path.file_name().unwrap(), s.cols, s.rows, s.color_spacing_y, s.units, s.length, s.states.len(), p.rotation, p.overlay.is_some(), p.overlay_replaces)));
+                        match (&img, &out) {
+                            // its Lua leaves the space bar's receptor blank
+                            (None, _) if (n.as_str(), *b, what) == ("default", "Key4", "receptor") => {}
+                            (None, _) => bad.push(format!("{}/{n} {b} {what}", style.keymode)),
+                            (Some(i), Some(d)) if p.sprite.as_ref().unwrap().model.is_some() && *b == style.buttons()[0] => crate::osk::save_png(i, &d.join(format!("{}-{n}-{what}.png", style.keymode))).unwrap(),
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{bad:#?}");
     }
 
     #[test]

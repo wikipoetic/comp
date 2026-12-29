@@ -117,6 +117,8 @@ pub struct Session {
 #[derive(Debug, Clone, Default)]
 pub struct Summary {
     pub plays: usize,
+    /// notes hit
+    pub arrows: u64,
     pub seconds: f64,
     pub mean_wife: Option<f32>,
     pub charts: usize,
@@ -587,6 +589,7 @@ fn build(cfg: &GameConfig, scores: Vec<Score>, charts: &HashMap<String, ChartRef
     let ok: Vec<&Play> = plays.iter().filter(|p| !p.failed).collect();
     d.summary = Summary {
         plays: plays.len(),
+        arrows: plays.iter().flat_map(|p| &p.judgments[..5]).map(|n| *n as u64).sum(),
         seconds: plays.iter().map(|p| p.seconds as f64).sum(),
         mean_wife: (!ok.is_empty()).then(|| ok.iter().map(|p| p.wife_j4).sum::<f32>() / ok.len() as f32),
         charts: plays.iter().map(|p| p.chartkey.as_str()).collect::<std::collections::HashSet<_>>().len(),

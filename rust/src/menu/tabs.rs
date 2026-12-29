@@ -134,12 +134,15 @@ enum GoalEdit {
 
 #[derive(Clone, Copy)]
 pub(super) enum FilterAct {
+    Keys(i32),
     Edit(usize, usize),
     MaxRate(f32),
     MinRate(f32),
     Mode,
     HighestSkill,
     HighestDifficulty,
+    /// the next (1) or last (-1) top skill
+    TopSkill(i32),
     Reset,
 }
 
@@ -191,6 +194,14 @@ fn size_color(mb: f32) -> Color {
 
 pub(super) fn pack_size_color(bytes: u64) -> Color {
     size_color(bytes as f32 / 1e6)
+}
+
+/// 0 (any) and the key counts of these steps types.
+fn key_choices(shown: &[&str]) -> Vec<usize> {
+    let mut v: Vec<usize> = std::iter::once(0).chain(shown.iter().filter_map(|st| crate::chart::columns_for(st))).collect();
+    v.sort_unstable();
+    v.dedup();
+    v
 }
 
 impl App {
@@ -347,6 +358,7 @@ impl App {
 
     pub(super) fn filter_act(&mut self, f: FilterAct) {
         let r = |v: f32| ((v * 10.0).round() / 10.0).clamp(0.7, 3.0);
+        self.sync_filter_rate();
         let fl = &mut self.filters;
         match f {
             FilterAct::Edit(i, b) => {
@@ -356,23 +368,44 @@ impl App {
                 return;
             }
             FilterAct::MaxRate(d) => {
+                fl.follow_rate = false;
                 fl.max_rate = r(fl.max_rate + d);
                 fl.min_rate = fl.min_rate.min(fl.max_rate);
             }
             FilterAct::MinRate(d) => {
+                fl.follow_rate = false;
                 fl.min_rate = r(fl.min_rate + d);
                 fl.max_rate = fl.max_rate.max(fl.min_rate);
             }
             FilterAct::Mode => fl.all = !fl.all,
+            FilterAct::TopSkill(d) => fl.top_skill = (fl.top_skill as i32 + d).rem_euclid(8) as usize,
+            FilterAct::Keys(d) => {
+                let all = key_choices(&self.cfg.shown_steps_types());
+                let at = all.iter().position(|k| *k == fl.keys).unwrap_or(0) as i32;
+                fl.keys = all[(at + d).rem_euclid(all.len() as i32) as usize];
+                fl.keys_picked = true;
+            }
             FilterAct::HighestSkill if !fl.all => fl.highest_skill_only = !fl.highest_skill_only,
             FilterAct::HighestDifficulty if !fl.all => fl.highest_difficulty_only = !fl.highest_difficulty_only,
             FilterAct::HighestSkill | FilterAct::HighestDifficulty => return,
             FilterAct::Reset => {
                 *fl = Default::default();
                 self.tabs.editing = None;
+                self.sync_filter_rate();
             }
         }
         self.relist();
+    }
+
+    /// The filters look at the rate songs are played at, which the wheel
+    /// shows, unless their own was picked. True when that changed them.
+    pub(super) fn sync_filter_rate(&mut self) -> bool {
+        let (f, rate) = (&mut self.filters, self.rate);
+        let changed = f.follow_rate && (f.min_rate, f.max_rate) != (rate, rate);
+        if changed {
+            (f.min_rate, f.max_rate) = (rate, rate);
+        }
+        changed
     }
 
     /// Typing into the open filter value. Enter, Esc or a click elsewhere
@@ -395,6 +428,7 @@ impl App {
         }
         if changed {
             self.filters.range[i][b] = text.parse().unwrap_or(0.0);
+            self.sync_filter_rate();
             self.relist();
         }
         let ends = self.ok_pressed() || self.back_pressed() || is_mouse_button_pressed(MouseButton::Left) || is_mouse_button_pressed(MouseButton::Right);
@@ -410,6 +444,30 @@ impl App {
         }
     }
 
+    /// The key count a search keeps to; 0: any (or the game has none like it).
+    pub(super) fn keys_wanted(&self) -> usize {
+        let k = self.filters.keys;
+        if key_choices(&self.cfg.shown_steps_types()).contains(&k) { k } else { 0 }
+    }
+
+    pub(super) fn keys_name(&self) -> String {
+        match self.keys_wanted() {
+            0 => "Any".into(),
+            k => format!("{k}K"),
+        }
+    }
+
+    /// The steps types listed: every shown one, or while searching or
+    /// filtering the ones with the keys wanted.
+    pub(super) fn listed_types(&self) -> Vec<&'static str> {
+        let mut v = self.cfg.shown_steps_types();
+        let k = self.keys_wanted();
+        if k > 0 && (self.filters.keys_picked || self.filters.active() || !self.search.is_empty()) {
+            v.retain(|st| crate::chart::columns_for(st) == Some(k));
+        }
+        v
+    }
+
     /// Songs listed and songs there are.
     pub(super) fn matches(&self) -> (usize, usize) {
         let shown = self.cfg.shown_steps_types();
@@ -418,15 +476,17 @@ impl App {
 
     /// The choices beside the filter values: text and what a left or right
     /// click does.
-    pub(super) fn filter_choices(&self, and: &str, or: &str, skill: &str, diff: &str) -> [(String, FilterAct, FilterAct); 5] {
+    pub(super) fn filter_choices(&self, and: &str, or: &str, skill: &str, diff: &str) -> [(String, FilterAct, FilterAct); 7] {
         let f = &self.filters;
         let on = |b: bool| if b { "On" } else { "Off" };
         [
-            (format!("Max Rate:  {:.1}x", f.max_rate), FilterAct::MaxRate(0.1), FilterAct::MaxRate(-0.1)),
-            (format!("Min Rate:  {:.1}x", f.min_rate), FilterAct::MinRate(0.1), FilterAct::MinRate(-0.1)),
+            (format!("Max Rate:  {}", ui::rate_text(f.max_rate)), FilterAct::MaxRate(0.1), FilterAct::MaxRate(-0.1)),
+            (format!("Min Rate:  {}", ui::rate_text(f.min_rate)), FilterAct::MinRate(0.1), FilterAct::MinRate(-0.1)),
             (format!("Mode: {}", if f.all { and } else { or }), FilterAct::Mode, FilterAct::Mode),
             (format!("{skill}: {}", on(f.highest_skill_only)), FilterAct::HighestSkill, FilterAct::HighestSkill),
             (format!("{diff}: {}", on(f.highest_difficulty_only)), FilterAct::HighestDifficulty, FilterAct::HighestDifficulty),
+            (format!("Top Skill: {}", f.top_skill_name()), FilterAct::TopSkill(1), FilterAct::TopSkill(-1)),
+            (format!("Keys: {}", self.keys_name()), FilterAct::Keys(1), FilterAct::Keys(-1)),
         ]
     }
 
@@ -650,7 +710,7 @@ impl App {
         let choices = self.filter_choices(l("AND", "ALL"), l("OR", "ANY"), l("HighestOnly", "Highest Skill Only"), l("HighestDifficultyOnly", "Highest Diff Only"));
         for (i, (t, left, right)) in choices.into_iter().enumerate() {
             let y = 494.0 + i as f32 * 44.7;
-            let off = i > 2 && self.filters.all;
+            let off = (i == 3 || i == 4) && self.filters.all;
             if ui.link(&t, 494.0, y, 37.8, if off { alpha(WHITE, 0.2) } else { ui.accent }, Align::Left, Some(410.0), false) {
                 acts.push(Act::Filter(left));
             }
@@ -659,7 +719,7 @@ impl App {
             }
         }
         let (n, all) = self.matches();
-        ui.text_ex(&format!("{}: {n}/{all}", l("Matches", "Matches")), 494.0, 762.0, 37.8, TEXT, Align::Left, None, false);
+        ui.text_ex(&format!("{}: {n}/{all}", l("Matches", "Matches")), 494.0, 806.7, 37.8, TEXT, Align::Left, None, false);
         if ui.link(l("Reset", "Reset"), 556.0, 850.0, 37.8, ui.accent, Align::Left, None, false) {
             acts.push(Act::Filter(FilterAct::Reset));
         }
@@ -1270,6 +1330,12 @@ fn top_skills(msd: &[[f32; 8]], rate: f32) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn key_counts_to_search() {
+        assert_eq!(super::key_choices(&["dance-single", "dance-double", "dance-threepanel"]), [0, 3, 4, 8]);
+        assert_eq!(super::key_choices(&["dance-single"]), [0, 4]);
+    }
 
     #[test]
     fn texts_look_like_the_themes() {

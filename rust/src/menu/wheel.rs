@@ -115,7 +115,25 @@ impl App {
         self.only_charts.as_ref().is_none_or(|(_, keys)| any(&|k| keys.contains(k)))
             && self.tag_need.iter().all(|t| any(&|k| self.col.has_tag(t, k)))
             && !self.tag_hide.iter().any(|t| any(&|k| self.col.has_tag(t, k)))
-            && self.filters.song(&charts, |key, rate| self.scores.pb_at(key, rate).map_or(0.0, |s| s.wife_j4 * 100.0))
+            && self.filters.song(&charts, |key, rate| self.best_percent(key, rate))
+    }
+
+    fn best_percent(&self, key: &str, rate: f32) -> f32 {
+        self.scores.pb_at(key, rate).map_or(0.0, |s| s.wife_j4 * 100.0)
+    }
+
+    /// The song's charts the filters let through; None: they don't choose
+    /// (off, none does, or the player picked a difficulty of it).
+    fn filtered<'a>(&self, e: &'a crate::library::SongEntry) -> Option<Vec<&'a str>> {
+        let shown = self.listed_types();
+        let all = !self.filters.active() && shown.len() == self.cfg.shown_steps_types().len();
+        if all || self.picked_for.as_ref() == Some(&e.dir) {
+            return None;
+        }
+        let Some(Ok(m)) = &e.meta else { return None };
+        let charts = Self::shown_charts(m, &shown);
+        let keys: Vec<&str> = charts.iter().filter(|c| self.filters.matches(c, &charts, |k, r| self.best_percent(k, r))).map(|c| c.key.as_str()).collect();
+        (!keys.is_empty()).then_some(keys)
     }
 
     /// Songs into the sort's groups, groups and songs in order.
@@ -172,7 +190,7 @@ impl App {
     }
 
     pub(super) fn build_rows(&mut self) {
-        let shown = self.cfg.shown_steps_types();
+        let shown = self.listed_types();
         // rows are found again by song or folder name: indices move when
         // songs come in
         enum Keep {
@@ -218,6 +236,7 @@ impl App {
 
     /// The search, the filters or the sort changed: list from the top.
     pub(super) fn relist(&mut self) {
+        self.picked_for = None;
         self.build_rows();
         self.moved_at = get_time();
     }
@@ -342,9 +361,14 @@ impl App {
         }
         let want = self.diff_pref.as_deref().map(crate::chart::normalize_difficulty);
         let rank = |d: &str| DIFFICULTY_ORDER.iter().position(|x| *x == d).unwrap_or(9) as i32;
+        // only charts the filters list, as the wheel's row shows
+        let entry = self.current_song_index().map(|i| &self.lib.songs[i]).filter(|e| e.dir == c.dir);
+        let fits = entry.and_then(|e| self.filtered(e));
+        let slots: Vec<usize> = (0..c.charts.len()).filter(|&i| fits.as_ref().is_none_or(|k| k.contains(&c.charts[i].key.as_str()))).collect();
+        let slots = if slots.is_empty() { (0..c.charts.len()).collect() } else { slots };
         Some(match want {
-            Some(w) => (0..c.charts.len()).min_by_key(|&i| (rank(&c.song.charts[c.charts[i].index].difficulty) - rank(&w)).abs()).unwrap_or(c.charts.len() - 1),
-            None => c.charts.len() - 1,
+            Some(w) => slots.iter().copied().min_by_key(|&i| (rank(&c.song.charts[c.charts[i].index].difficulty) - rank(&w)).abs()).unwrap_or(c.charts.len() - 1),
+            None => slots[slots.len() - 1],
         })
     }
 
@@ -472,6 +496,7 @@ impl App {
         if let (Some(k), Some(c)) = (self.chip_req.take(), self.current.as_ref()) {
             if let Some(ch) = c.charts.get(k) {
                 self.diff_pref = Some(c.song.charts[ch.index].difficulty.clone());
+                self.picked_for = Some(c.dir.clone());
             }
         }
         if let Some(r) = self.rate_req.take() {
@@ -593,6 +618,7 @@ impl App {
         if let (Some(slot), Some(c)) = (self.chart_slot(), self.current.as_ref()) {
             let s = (slot as i32 + dir).clamp(0, c.charts.len() as i32 - 1) as usize;
             self.diff_pref = Some(c.song.charts[c.charts[s].index].difficulty.clone());
+            self.picked_for = Some(c.dir.clone());
         }
     }
 
@@ -729,11 +755,15 @@ impl App {
         self.ui.images.get(&p)
     }
 
-    pub(super) fn pref_chart<'a>(&self, m: &'a crate::library::SongMeta) -> Option<&'a crate::library::ChartMeta> {
+    /// The chart a song's row stands for: the difficulty nearest the
+    /// player's, among those the filters list.
+    pub(super) fn pref_chart<'a>(&self, e: &'a crate::library::SongEntry) -> Option<&'a crate::library::ChartMeta> {
+        let Some(Ok(m)) = &e.meta else { return None };
+        let fits = self.filtered(e);
         let shown = self.cfg.shown_steps_types();
         let rank = |d: &str| DIFFICULTY_ORDER.iter().position(|x| *x == d).unwrap_or(9) as i32;
         let want = self.diff_pref.as_deref().map(|d| rank(&crate::chart::normalize_difficulty(d))).unwrap_or(9);
-        m.charts.iter().filter(|c| is_shown(&shown, &c.steps_type)).min_by_key(|c| (rank(&c.difficulty) - want).abs())
+        m.charts.iter().filter(|c| is_shown(&shown, &c.steps_type) && fits.as_ref().is_none_or(|k| k.contains(&c.key.as_str()))).min_by_key(|c| (rank(&c.difficulty) - want).abs())
     }
 
     /// The best grade on any of the song's shown charts (Song::GetHighestGrade).
@@ -753,9 +783,9 @@ impl App {
                 let idx = base + d;
                 if let Some(Row::Song(si)) = (idx >= 0).then(|| self.rows.get(idx as usize)).flatten() {
                     let e = &self.lib.songs[*si];
-                    if let Some(Ok(m)) = &e.meta {
+                    if e.meta.is_some() {
                         // D.chartDan: worked out in the background when missing
-                        if let Some(cd) = self.pref_chart(m).and_then(|c| self.dans.want(&c.key, self.rate, &e.dir)) {
+                        if let Some(cd) = self.pref_chart(e).and_then(|c| self.dans.want(&c.key, self.rate, &e.dir)) {
                             want.push(self.dans.badge(&cd));
                         }
                     }
@@ -889,7 +919,7 @@ impl App {
                     Some(Ok(m)) => Some(m),
                     _ => None,
                 };
-                let chart = meta.and_then(|m| self.pref_chart(m));
+                let chart = self.pref_chart(e);
                 ui.rect(left, y - 39.0, wheel_w, 78.0, if current { alpha(ui.accent, 0.14 * a) } else { alpha(SURFACE, 0.92 * a) });
                 let stripe = if current { ui.accent } else { chart.map(|c| diff_color(&c.difficulty)).unwrap_or(FAINT) };
                 ui.rect(left, y - 39.0, 4.0, 78.0, alpha(stripe, a));

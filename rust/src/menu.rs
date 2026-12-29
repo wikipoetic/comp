@@ -199,6 +199,8 @@ struct App {
     wheel_pos: f32,
     rows_built_at: f64,
     diff_pref: Option<String>,
+    /// the song whose difficulty was picked by hand: the filters leave it
+    picked_for: Option<PathBuf>,
     rate: f32,
     autoplay: bool,
     /// practice mode for the next play (F7)
@@ -287,6 +289,7 @@ async fn main_loop(cfg: GameConfig) -> Result<()> {
     let mut app = App {
         scores,
         diff_pref: cfg.profile.last_difficulty.clone(),
+        picked_for: None,
         title_sel: 0,
         profiles,
         cfg,
@@ -403,6 +406,13 @@ async fn main_loop(cfg: GameConfig) -> Result<()> {
                 app.cfg.profile.player_rating = Some(r);
             }
         }
+        // its play counts too: they miss Etterna's scores and the port's own
+        if let Some(s) = stats.as_ref().map(|d| &d.summary) {
+            let id = app.cfg.profile.id.clone();
+            for p in app.profiles.iter_mut().filter(|p| p.id == id).chain([&mut app.cfg.profile]) {
+                (p.plays, p.taps, p.gameplay_seconds) = (s.plays as u64, s.arrows, s.seconds as u64);
+            }
+        }
         app.dans.tick(&app.lib, stats);
         app.load_frame_badges();
         clear_background(app.ui.color(BASE));
@@ -432,6 +442,11 @@ async fn main_loop(cfg: GameConfig) -> Result<()> {
             Screen::Colors => app.colors_screen(),
             Screen::Assets => app.assets_screen().await,
         };
+        // the volume options are heard as they change; the sync clicks have
+        // their own volume
+        if let Some(a) = app.audio.as_ref().filter(|_| app.screen != Screen::Options(options::Page::Sync)) {
+            a.set_volume(app.cfg.prefs.menu_music_volume());
+        }
         app.discord_tick();
         app.plugins_tick();
         app.draw_toasts();
@@ -1491,6 +1506,7 @@ impl App {
             self.show_song(si);
         }
         self.diff_pref = Some(difficulty.to_string());
+        self.picked_for = Some(self.lib.songs[si].dir.clone());
         if let Some(r) = rate {
             self.set_rate(r);
         }

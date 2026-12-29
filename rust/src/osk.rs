@@ -606,9 +606,15 @@ fn ns_buttons(keys: usize) -> &'static [&'static str] {
     }
 }
 
-fn load_image(p: &Path) -> Option<Image> {
+pub(crate) fn load_image(p: &Path) -> Option<Image> {
     let b = std::fs::read(p).ok()?;
     Image::from_file_with_format(&b, None).ok()
+}
+
+/// Saves a picture the way up it is: Image::export_png turns it over, being
+/// meant for screenshots.
+pub(crate) fn save_png(img: &Image, to: &Path) -> image::ImageResult<()> {
+    image::save_buffer(to, &img.bytes, img.width as u32, img.height as u32, image::ColorType::Rgba8)
 }
 
 /// A w x h piece of `img` from (x, y), turned clockwise by a multiple of 90.
@@ -661,7 +667,7 @@ pub fn from_noteskin(dir: &Path, new_name: &str, noteskins: &[String]) -> Result
         if let Some(m) = made.get(&id) {
             return m.clone();
         }
-        let img = images.entry(sp.path.clone()).or_insert_with(|| load_image(&sp.path)).as_ref()?;
+        let img = images.entry(sp.path.clone()).or_insert_with(|| sp.image()).as_ref()?;
         let (tw, th) = (img.width as u32, img.height as u32);
         let (fw, fh) = (tw / sp.cols.max(1), th / sp.rows.max(1));
         let r = if fw == 0 || fh == 0 {
@@ -673,7 +679,7 @@ pub fn from_noteskin(dir: &Path, new_name: &str, noteskins: &[String]) -> Result
             let pic = cut(img, 0, y, fw, fh, deg);
             n += 1;
             let rel = if copy == 0 { format!("p{n}.png") } else { format!("p{n}-s{copy}.png") };
-            pic.export_png(&raw.join(&rel).to_string_lossy());
+            save_png(&pic, &raw.join(&rel)).ok()?;
             Some((rel, pic.width as u32, pic.height as u32))
         };
         made.insert(id, r.clone());
@@ -863,7 +869,7 @@ pub fn build_data(data: &SkinData, keys: usize, fallback: Option<&NoteSkinSpec>)
         if !images.contains_key(&key) {
             images.insert(key.clone(), paint(&img, &colors, &own));
         }
-        Some(SpriteSpec { path: key, cols: 1, rows: n, color_spacing_y: if n > 1 { 1.0 / n as f32 } else { 0.0 }, units: None })
+        Some(SpriteSpec { path: key, cols: 1, rows: n, color_spacing_y: if n > 1 { 1.0 / n as f32 } else { 0.0 }, ..Default::default() })
     };
 
     let mut columns = Vec::new();
@@ -879,10 +885,10 @@ pub fn build_data(data: &SkinData, keys: usize, fallback: Option<&NoteSkinSpec>)
         let head = sprite(&head_pic, note_colors, &head_snaps, &mut images);
         let body = sprite(&c.body, body_colors.clone(), &None, &mut images);
         let tail = sprite(&c.tail, body_colors, &None, &mut images);
-        let plain = |pic: &Option<Pic>| pic.as_ref().map(|p| SpriteSpec { path: raw.join(&p.src), cols: 1, rows: 1, color_spacing_y: 0.0, units: None });
+        let plain = |pic: &Option<Pic>| pic.as_ref().map(|p| SpriteSpec { path: raw.join(&p.src), cols: 1, rows: 1, ..Default::default() });
         let key = plain(&c.key);
         let key_down = if p.receptor_feedback { plain(&c.key_down) } else { None };
-        let part = |s: Option<SpriteSpec>| Part { sprite: s, overlay: None, rotation: 0.0 };
+        let part = |s: Option<SpriteSpec>| Part { sprite: s, ..Default::default() };
         let fb = fallback.and_then(|f| f.columns.get(ci.min(f.columns.len().saturating_sub(1))));
         let light = |pic: &Option<Pic>| if p.explosions { plain(pic) } else { None };
         columns.push(ColumnSkin {
@@ -893,7 +899,7 @@ pub fn build_data(data: &SkinData, keys: usize, fallback: Option<&NoteSkinSpec>)
             roll_body: part(body),
             hold_cap: part(tail.clone()),
             roll_cap: part(tail),
-            receptor: Part { sprite: key.clone().or(key_down.clone()), overlay: key_down, rotation: 0.0 },
+            receptor: Part { sprite: key.clone().or(key_down.clone()), overlay: key_down, ..Default::default() },
             mine: fb.map(|f| f.mine.clone()).unwrap_or_default(),
             lift: fb.map(|f| f.lift.clone()).unwrap_or_default(),
             tap_explosion: part(light(&km.light_n)),
@@ -982,6 +988,16 @@ mod tests {
         std::fs::remove_dir_all(root.join("mine")).unwrap();
         assert_eq!(import_into(&root, &game, &save), 0);
         std::fs::remove_dir_all(base).ok();
+    }
+
+    #[test]
+    fn saved_pictures_stay_upright() {
+        let mut img = Image::gen_image_color(1, 2, Color::new(1.0, 0.0, 0.0, 1.0));
+        img.bytes[4..8].copy_from_slice(&[0, 0, 255, 255]);
+        let to = std::env::temp_dir().join(format!("etterna-rs-png-{}.png", std::process::id()));
+        save_png(&img, &to).unwrap();
+        assert_eq!(load_image(&to).unwrap().bytes, img.bytes);
+        std::fs::remove_file(to).ok();
     }
 
     #[test]
