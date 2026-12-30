@@ -409,45 +409,52 @@ impl Skin {
         true
     }
 
-    /// Hold body from y0 to y1 (y0 nearer the receptor), tiled; cap past y1.
+    /// Hold body from the head at y0 to the end at y1, tiled; cap past y1.
+    /// `dir`: the side the end lies on (+1 below the head, -1 above).
     #[allow(clippy::too_many_arguments)]
     fn draw_hold(&self, body: &Part, cap: &Part, x: f32, y0: f32, y1: f32, size: f32, tint: Color, dir: f32) {
-        let draw_rect = |sp: &SpriteSpec, top: f32, len: f32, flip: bool| -> f32 {
-            let Some(t) = self.tex.get(&sp.path) else { return 0.0 };
-            let (tw, th) = (t.tex.width(), t.tex.height());
-            let fw = tw / sp.cols as f32;
-            let fh = th / sp.rows as f32;
-            let (size, seg) = self.dims(sp, &t.tex, size); // seg: px height of one tile
-            if len <= 0.0 {
-                return seg;
-            }
-            let mut drawn = 0.0;
-            while drawn < len {
-                let l = (len - drawn).min(seg);
-                let frac = l / seg;
-                draw_texture_ex(
-                    &t.tex,
-                    x - size / 2.0,
-                    top + drawn,
-                    tint,
-                    DrawTextureParams {
-                        dest_size: Some(vec2(size, l)),
-                        source: Some(Rect::new(0.0, 0.0, fw, fh * frac)),
-                        flip_y: flip,
-                        ..Default::default()
-                    },
-                );
-                drawn += l;
-            }
-            seg
-        };
-        let (top, bot) = if y0 < y1 { (y0, y1) } else { (y1, y0) };
+        // an end that has passed the head (held on after it) leaves no body,
+        // not one turned over on the far side of the receptor
+        let y1 = if (y1 - y0) * dir < 0.0 { y0 } else { y1 };
+        let len = (y1 - y0).abs();
         let flip = dir < 0.0;
-        match &body.sprite {
-            Some(sp) => {
-                draw_rect(sp, top, bot - top, flip);
+        match body.sprite.as_ref().map(|sp| (sp, self.tex.get(&sp.path))) {
+            Some((sp, Some(t))) => {
+                let fw = t.tex.width() / sp.cols as f32;
+                let fh = t.tex.height() / sp.rows as f32;
+                let (w, seg) = self.dims(sp, &t.tex, size); // seg: px height of one tile
+                if len > 0.0 && seg > 0.0 {
+                    // Tiles count from the end (NoteDisplay anchors the body
+                    // there): the pattern meets the cap whole and moves with
+                    // the notes, and the cut tile hides under the head. Only
+                    // the tiles on screen are drawn.
+                    let sh = screen_height();
+                    let from = if dir > 0.0 { y1 - sh } else { -y1 }; // px from the end to the screen's edge
+                    let first = (from / seg).floor().max(0.0);
+                    let last = ((from + sh) / seg).ceil().min((len / seg).ceil());
+                    let mut k = first;
+                    while k < last {
+                        let (a, b) = (k * seg, ((k + 1.0) * seg).min(len));
+                        let part = (b - a) / seg;
+                        draw_texture_ex(
+                            &t.tex,
+                            x - w / 2.0,
+                            if dir > 0.0 { y1 - b } else { y1 + a },
+                            tint,
+                            DrawTextureParams {
+                                dest_size: Some(vec2(w, b - a)),
+                                // the tile's end side: the picture's bottom
+                                source: Some(Rect::new(0.0, fh * (1.0 - part), fw, fh * part)),
+                                flip_y: flip,
+                                ..Default::default()
+                            },
+                        );
+                        k += 1.0;
+                    }
+                }
             }
-            None => draw_rectangle(x - size * 0.3, top, size * 0.6, bot - top, Color::new(tint.r, tint.g, tint.b, 0.6 * tint.a)),
+            Some((_, None)) => {}
+            None => draw_rectangle(x - size * 0.3, y0.min(y1), size * 0.6, len, Color::new(tint.r, tint.g, tint.b, 0.6 * tint.a)),
         }
         if let Some(sp) = &cap.sprite {
             if let Some(t) = self.tex.get(&sp.path) {
@@ -1373,7 +1380,14 @@ pub async fn gameplay(
         let gray = skin.as_ref().map(|s| s.spec.let_go_gray).unwrap_or(0.25);
         let tail_off = skin.as_ref().map(|s| s.spec.hold_body_tail_offset).unwrap_or(0.0);
         let mut holding = vec![false; columns];
-        for n in sess.state.notes.iter().rev() {
+        // Long notes go under the taps, each over the end of the one before
+        // (NoteField: holds first, in order); then the taps, far ones first.
+        let count = sess.state.notes.len();
+        for (long, i) in (0..count).map(|i| (true, i)).chain((0..count).rev().map(|i| (false, i))) {
+            let n = &sess.state.notes[i];
+            if n.hold.is_some() != long {
+                continue;
+            }
             let off = y_off(n.col, n.time, n.beat);
             let y = ypos(n.col, off);
             let x = xpos(n.col, off);
@@ -2744,7 +2758,8 @@ pub(crate) fn draw_preview(skin: &Skin, cols: usize, cx: f32, top: f32, h: f32, 
         skin.draw_lane(x_of(c), size, 1.0);
         skin.draw_receptor(c, x_of(c), ry, size, down[c], beat, WHITE, 0.0, dir);
     }
-    for &(b, c, len) in notes.iter().rev() {
+    // long notes under the taps, as in play
+    for &(b, c, len) in notes.iter().filter(|n| n.2 > 0.0).chain(notes.iter().rev().filter(|n| n.2 <= 0.0)) {
         let x = x_of(c);
         let cs = &skin.spec.columns[c.min(skin.spec.columns.len() - 1)];
         let quant = note_type((b * 48.0).round() as i32);
